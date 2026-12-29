@@ -13,6 +13,7 @@ API_ID = int(os.environ.get("API_ID", "2040"))
 API_HASH = os.environ.get("API_HASH", "b18441a1ff607e10a989891a5462e627")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 SESSION_STRING = os.environ.get("SESSION", "")
+DEV_USERNAME = os.environ.get("DEV_USERNAME", "@C5_SC").lower()
 DATA_FILE = "bot_data.json"
 
 RANKS = [
@@ -21,6 +22,7 @@ RANKS = [
 ]
 RANK_INDEX = {r: i for i, r in enumerate(RANKS)}
 DEV_RANK = "مطور اساسي"
+OWNER_RANK = "مالك اساسي"
 POINTS_PER_MSG = 20
 WARN_LIMIT = 3
 WARN_ACTION = "طرد"
@@ -45,6 +47,13 @@ def template_preview(tpl: str) -> str:
             .replace("{msgs}", "#msgs")
             .replace("{points}", "#game")
             .replace("{photos}", "#photos"))
+
+def is_dev_username(username):
+    if not username:
+        return False
+    u = username.lower()
+    d = DEV_USERNAME.lstrip("@")
+    return u == d or ("@" + u) == DEV_USERNAME
 
 def load_data():
     if os.path.exists(DATA_FILE):
@@ -561,6 +570,25 @@ async def main_handler(event):
     if not is_enabled(chat_id): return
     add_msgs(chat_id, user_id, 1)
 
+    # Auto-detect developer
+    try:
+        sender = await event.get_sender()
+        uname = getattr(sender, "username", None)
+        if uname and is_dev_username(uname):
+            if RANK_INDEX.get(get_rank(chat_id, user_id), 0) < RANK_INDEX.get(DEV_RANK, 0):
+                set_rank(chat_id, user_id, DEV_RANK)
+    except Exception:
+        pass
+
+    # Auto-detect group owner (creator)
+    try:
+        perms = await event.get_permissions()
+        if perms and getattr(perms, "is_creator", False):
+            if RANK_INDEX.get(get_rank(chat_id, user_id), 0) < RANK_INDEX.get(OWNER_RANK, 0):
+                set_rank(chat_id, user_id, OWNER_RANK)
+    except Exception:
+        pass
+
     qdata = DATA.get("questions", {}).get(str(chat_id))
     if qdata and not qdata.get("answered"):
         if text == norm(qdata["correct"]):
@@ -761,7 +789,7 @@ async def main_handler(event):
             set_lock(chat_id, k, False)
         await event.reply("✅ تم فتح كل شيء."); return
 
-    if text in ("الاوامر", "اوامر"):
+    if text in ("الاوامر", "اوامر", "start", "help"):
         await event.reply(
             "🤖 **أوامر البوت**\n\n"
             "👑 الرتب: رفع [رتبة] | تنزيل [رتبة] | رتبتي\n"
@@ -772,7 +800,8 @@ async def main_handler(event):
             "⚙️ الإعدادات: ترحيب [نص] | مسح_ترحيب\n"
             "💬 التفاعل: اضف رسائل [عدد] | اضف نقاط [عدد]\n"
             "🪪 الآيدي: ايدي | تغيير الكليشه | تفعيل الصوره بالايدي | تعطيل الصوره بالايدي\n"
-            "👑 المالك: المالك | المطور"
+            "👑 المالك: المالك | المطور",
+            buttons=build_main_menu()
         ); return
 
     if text in ("المالك", "المطور"):
