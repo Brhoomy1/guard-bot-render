@@ -1,3 +1,4 @@
 Telethon
 Flask
 python-socks[asyncio]
+yt-dlp
