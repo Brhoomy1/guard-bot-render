@@ -206,7 +206,7 @@ def build_locks_menu(chat_id):
     rows, buf = [], []
     for label, key in items:
         en = bool(locks.get(key, False))
-        buf.append(Button.inline(glass_btn(label, en), f"lock:{key}".encode()))
+        buf.append(Button.inline(glass_btn(label, en), f"lock:{key}".encode("utf-8")))
         if len(buf) == 2:
             rows.append(buf); buf = []
     if buf: rows.append(buf)
@@ -214,13 +214,13 @@ def build_locks_menu(chat_id):
     return rows
 
 def build_ranks_menu(chat_id):
-    rows = [[Button.inline(r, f"rank:{r}".encode())] for r in RANKS[1:]]
+    rows = [[Button.inline(r, f"rank:{r}".encode("utf-8"))] for r in RANKS[1:]]
     rows.append([Button.inline("🔙 رجوع", b"back_main")])
     return rows
 
 def build_games_menu():
     return [
-        [Button.inline("✊ حجر", b"game_rps:حجر"), Button.inline("✋ ورقة", b"game_rps:ورقة"), Button.inline("✌️ مقص", b"game_rps:مقص")],
+        [Button.inline("✊ حجر", b"game_rps:rock"), Button.inline("✋ ورقة", b"game_rps:paper"), Button.inline("✌️ مقص", b"game_rps:scissors")],
         [Button.inline("🎲 نرد", b"game_dice"), Button.inline("❓ سؤال", b"game_question")],
         [Button.inline("🔮 حزورة", b"game_riddle"), Button.inline("💘 حب", b"game_love")],
         [Button.inline("🔙 رجوع", b"back_main")],
@@ -296,7 +296,7 @@ async def send_id_card(event, chat_id, user_id):
     btn_name = user.first_name or (f"@{uname}" if uname else "Profile")
     buttons = [
         [Button.url(btn_name, f"tg://user?id={target_id}")],
-        [Button.inline(f"♡ {likes}", f"like:{chat_id}:{target_id}".encode())]
+        [Button.inline(f"♡ {likes}", f"like:{chat_id}:{target_id}".encode("utf-8"))]
     ]
     photo_enabled = is_id_photo_enabled(chat_id)
     try:
@@ -381,7 +381,7 @@ async def handle_like_cb(event, data):
         btn_name = "Profile"
     buttons = [
         [Button.url(btn_name, f"tg://user?id={uid}")],
-        [Button.inline(f"♡ {likes}", f"like:{chat_id}:{uid}".encode())]
+        [Button.inline(f"♡ {likes}", f"like:{chat_id}:{uid}".encode("utf-8"))]
     ]
     msg = await event.get_message()
     try:
@@ -392,7 +392,7 @@ async def handle_like_cb(event, data):
 
 @client.on(events.CallbackQuery)
 async def cb_handler(event):
-    data = event.data.decode()
+    data = event.data.decode("utf-8")
     chat_id = event.chat_id
     user_id = event.sender_id
 
@@ -449,7 +449,9 @@ async def cb_handler(event):
         await event.edit(f"✅ تم رفع العضو إلى رتبة **{rank}**", buttons=[[Button.inline("🔙 رجوع", b"back_main")]])
         return
     if data.startswith("game_rps:"):
-        await play_rps(event, data.split(":")[1]); return
+        key = data.split(":")[1]
+        choice = {"rock": "حجر", "paper": "ورقة", "scissors": "مقص"}.get(key, "حجر")
+        await play_rps(event, choice); return
     if data == "game_dice":
         await event.edit(f"🎲 النرد: {random.randint(1,6)}"); return
     if data == "game_question":
@@ -579,13 +581,13 @@ async def main_handler(event):
         if not has_rank(chat_id, user_id, "ادمن") and not is_dev(user_id):
             await event.reply("❌ للمشرفين أو أعلى."); return
         await open_id_template_menu(event, chat_id, user_id); return
-    if text in ("تفعيل الصوره بالايدي", "تفعيل صورة الايدي", "تفعيل الصوره في الايدي"):
+    if text in ("تفعيل الصوره بالايدي", "تفعيل صورة الايدي", "تفعيل الصوره في الايدي", "تفعيل الصورة بالايدي"):
         if not is_admin(chat_id, user_id):
             await event.reply("❌ للمشرفين أو أعلى."); return
         set_id_photo(chat_id, True)
         await event.reply("✅ تم تفعيل صورة الآيدي.")
         return
-    if text in ("تعطيل الصوره بالايدي", "تعطيل صورة الايدي", "تعطيل الصوره في الايدي"):
+    if text in ("تعطيل الصوره بالايدي", "تعطيل صورة الايدي", "تعطيل الصوره في الايدي", "تعطيل الصورة بالايدي"):
         if not is_admin(chat_id, user_id):
             await event.reply("❌ للمشرفين أو أعلى."); return
         set_id_photo(chat_id, False)
