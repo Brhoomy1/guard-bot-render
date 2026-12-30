@@ -14,6 +14,7 @@ API_HASH = os.environ.get("API_HASH", "b18441a1ff607e10a989891a5462e627")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 SESSION_STRING = os.environ.get("SESSION", "")
 DEV_USERNAME = os.environ.get("DEV_USERNAME", "@C5_SC").lower()
+DEV_USER_CLEAN = DEV_USERNAME.lstrip("@")
 DATA_FILE = "bot_data.json"
 
 RANKS = [
@@ -51,9 +52,7 @@ def template_preview(tpl: str) -> str:
 def is_dev_username(username):
     if not username:
         return False
-    u = username.lower()
-    d = DEV_USERNAME.lstrip("@")
-    return u == d or ("@" + u) == DEV_USERNAME
+    return username.lower().lstrip("@") == DEV_USER_CLEAN
 
 def load_data():
     if os.path.exists(DATA_FILE):
@@ -570,7 +569,6 @@ async def main_handler(event):
     if not is_enabled(chat_id): return
     add_msgs(chat_id, user_id, 1)
 
-    # Auto-detect developer
     try:
         sender = await event.get_sender()
         uname = getattr(sender, "username", None)
@@ -580,7 +578,6 @@ async def main_handler(event):
     except Exception:
         pass
 
-    # Auto-detect group owner (creator)
     try:
         perms = await event.get_permissions()
         if perms and getattr(perms, "is_creator", False):
