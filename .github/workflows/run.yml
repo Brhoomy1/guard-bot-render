@@ -31,4 +31,4 @@ jobs:
           PORT: "10000"
           USE_USER_SESSION: "0"
         run: |
-          timeout 20700 python -u the_city_bot-v2.py
+          timeout 20700 python -u main.py
