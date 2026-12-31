@@ -203,6 +203,12 @@ def init_db():
             created_at REAL NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_msg_logs_chat_time ON message_logs(chat_id, created_at);
+        CREATE TABLE IF NOT EXISTS fun_lists (
+            chat_id INTEGER,
+            category TEXT,
+            user_id INTEGER,
+            PRIMARY KEY (chat_id, category, user_id)
+        );
         CREATE TABLE IF NOT EXISTS fun_titles (
             chat_id INTEGER, user_id INTEGER, title TEXT,
             PRIMARY KEY (chat_id, user_id, title)
@@ -278,7 +284,7 @@ def init_db():
 init_db()
 
 # ------------------------------------------------------------------------------
-# الرتب والأقفال والاختصارات
+# الرتب والأقفال والاختصارات وقوائم التسلية الخاصة
 # ------------------------------------------------------------------------------
 RANK_NAMES = {
     0: "العضو",
@@ -292,6 +298,23 @@ RANK_NAMES = {
     8: "المطور",
     9: "المطور الاساسي",
 }
+
+FUN_PROMO_MAP = {
+    "رفع مطي": ("donkey", "الامطايه", "🫏"),
+    "رف مطي": ("donkey", "الامطايه", "🫏"),
+    "رفع هايشه": ("cow", "الهوايش", "🐄"),
+    "رفع صخل": ("goat", "الصخول", "🐐"),
+    "رفع خنزير": ("pig", "الخنازير", "🐖"),
+    "رفع منغولي": ("mongol", "المنغوليين", "🤪"),
+    "رفع اثول": ("fool", "الاثوليه", "🥴"),
+    "رفع عفطي": ("afati", "العفطيه", "🤡"),
+    "رفع غبي": ("stupid", "الاغبياء", "🧠"),
+    "رفع طلي": ("ram", "الطليان", "🐏"),
+    "رفع خبل": ("crazy", "الخبول", "🤯"),
+    "رفع فاهي": ("bland", "الفاهين", "😐"),
+}
+
+FUN_LIST_TITLES = {cat: (title, ico) for cat, title, ico in FUN_PROMO_MAP.values()}
 
 ALL_LOCKS = {
     "القناة": "channel", "قناة": "channel",
@@ -347,6 +370,10 @@ FUN_ITEMS = [
     ("joke", "نكتة"), ("advice", "نصيحة"), ("fact", "هل تعلم"),
     ("rate", "تقييم/شخصيتي"), ("ship", "توافق"), ("slap", "كف/طراق"),
     ("hug", "حضن"), ("compliment", "غزل/مدح"), ("proverb", "مثل عراقي"),
+    ("donkey", "الامطايه"), ("cow", "الهوايش"), ("goat", "الصخول"),
+    ("pig", "الخنازير"), ("mongol", "المنغوليين"), ("fool", "الاثوليه"),
+    ("afati", "العفطيه"), ("stupid", "الاغبياء"), ("ram", "الطليان"),
+    ("crazy", "الخبول"), ("bland", "الفاهين"),
 ]
 
 GAME_ITEMS_P1 = [
@@ -627,6 +654,8 @@ xo_games = {}
 pending_whispers = {}
 pending_id_wizard = {}
 awaiting_custom_id = set()
+pending_reply_wizard = {}
+pending_alias_wizard = {}
 flood_tracker = defaultdict(list)
 nuke_tracker = defaultdict(list)
 pending_afk = {}
@@ -1530,14 +1559,70 @@ async def group_engine(event):
     cmd_text = resolve_alias(chat_id, raw_text)
     cfg = get_group_cfg(chat_id)
 
-    wait_key = (chat_id, sender.id)
-    if wait_key in awaiting_custom_id and rank >= 2:
-        awaiting_custom_id.discard(wait_key)
+    # --------------------------------------------------------------------------
+    # معالجات الحوار التفاعلي (اضف رد / اضف امر / تعين الايدي)
+    # --------------------------------------------------------------------------
+    wiz_key = (chat_id, sender.id)
+
+    if wiz_key in awaiting_custom_id and rank >= 2:
+        awaiting_custom_id.discard(wiz_key)
         get_id_template(chat_id)
         cur.execute("UPDATE id_templates SET custom_template=? WHERE chat_id=?", (event.raw_text or "", chat_id))
         db.commit()
         await event.reply("✅ تم تعيين كليشة الايدي بنجاح.")
         return
+
+    if wiz_key in pending_reply_wizard and rank >= 3:
+        st = pending_reply_wizard[wiz_key]
+        if raw_text in ("الغاء", "إلغاء", "/cancel"):
+            pending_reply_wizard.pop(wiz_key, None)
+            await event.reply("❌ تم إلغاء إضافة الرد.")
+            return
+        if st["step"] == "ask_name":
+            if not raw_text:
+                await event.reply("❌ اكتب اسم الرد بشكل صحيح.")
+                return
+            st["trigger"] = raw_text
+            st["step"] = "ask_response"
+            await event.reply("ماذا تريد ان يكون الرد")
+            return
+        if st["step"] == "ask_response":
+            resp_val = (event.raw_text or "").strip()
+            if not resp_val:
+                await event.reply("❌ اكتب نص الرد بشكل صحيح.")
+                return
+            trig = st["trigger"]
+            pending_reply_wizard.pop(wiz_key, None)
+            cur.execute("REPLACE INTO replies (chat_id, trigger, response) VALUES (?,?,?)", (chat_id, trig, resp_val))
+            db.commit()
+            await event.reply(f"✅ تم حفظ الرد: **{trig}**")
+            return
+
+    if wiz_key in pending_alias_wizard and rank >= 3:
+        st = pending_alias_wizard[wiz_key]
+        if raw_text in ("الغاء", "إلغاء", "/cancel"):
+            pending_alias_wizard.pop(wiz_key, None)
+            await event.reply("❌ تم إلغاء إضافة الأمر.")
+            return
+        if st["step"] == "ask_full":
+            if not raw_text:
+                await event.reply("❌ اكتب الأمر الأصلي بشكل صحيح.")
+                return
+            st["full_cmd"] = raw_text
+            st["step"] = "ask_short"
+            await event.reply("ماذا تريد ان يكون الامر المختصر")
+            return
+        if st["step"] == "ask_short":
+            short_c = raw_text
+            if not short_c:
+                await event.reply("❌ اكتب الأمر المختصر بشكل صحيح.")
+                return
+            full_c = st["full_cmd"]
+            pending_alias_wizard.pop(wiz_key, None)
+            cur.execute("REPLACE INTO aliases (chat_id, short_cmd, full_cmd) VALUES (?,?,?)", (chat_id, short_c, full_c))
+            db.commit()
+            await event.reply(f"✅ تم حفظ الأمر `{short_c}` كبديل لـ `{full_c}`")
+            return
 
     gban = cur.execute("SELECT reason FROM global_bans WHERE user_id=?", (sender.id,)).fetchone()
     if gban and not is_dev(sender):
@@ -1718,9 +1803,32 @@ async def group_engine(event):
         return
 
     # --------------------------------------------------------------------------
-    # أوامر التسلية والتحشيش العراقية الكاملة
+    # أوامر التسلية والتحشيش العراقية الكاملة + قوائم الرفع الخاص
     # --------------------------------------------------------------------------
     if cfg.get("fun_mode", 1) == 1:
+        for p_cmd, (cat, title, ico) in FUN_PROMO_MAP.items():
+            if cmd_text.startswith(p_cmd) and is_fun_enabled(chat_id, cat):
+                target = await get_target_user(event, cmd_text[len(p_cmd):])
+                if not target:
+                    await event.reply(f"{ico} رد على الشخص الذي تريد رفعه {p_cmd.replace('رفع ', '').replace('رف ', '')}.")
+                    return
+                cur.execute("REPLACE INTO fun_lists (chat_id, category, user_id) VALUES (?,?,?)", (chat_id, cat, target.id))
+                db.commit()
+                await event.reply(f"{ico} تم رفع {mention_user(target)} إلى قائمة **{title}**!")
+                return
+
+        title_to_cat = {v[1]: k for k, v in FUN_PROMO_MAP.values()}
+        if cmd_text in title_to_cat:
+            cat = title_to_cat[cmd_text]
+            title, ico = FUN_LIST_TITLES[cat]
+            rows = cur.execute("SELECT user_id FROM fun_lists WHERE chat_id=? AND category=?", (chat_id, cat)).fetchall()
+            if not rows:
+                await event.reply(f"{ico} قائمة **{title}** فارغة حالياً.")
+                return
+            refs = [await format_user_username_or_ref(r["user_id"]) for r in rows]
+            await event.reply(f"{ico} قائمة **{title}**:\n" + "\n".join(f"• {x}" for x in refs))
+            return
+
         if cmd_text == "ترند" and is_fun_enabled(chat_id, "trend"):
             top_users = get_trend_24h(chat_id, limit=10)
             if not top_users:
@@ -2334,6 +2442,11 @@ async def group_engine(event):
         cur.execute("DELETE FROM ranks WHERE chat_id=?", (chat_id,)); db.commit()
         await event.reply("🗑️ تم مسح جميع الرتب."); return
 
+    if cmd_text in ("اضف امر", "اضف اختصار") and rank >= 3:
+        pending_alias_wizard[wiz_key] = {"step": "ask_full", "full_cmd": ""}
+        await event.reply("ما الامر الذي تريده")
+        return
+
     if (cmd_text.startswith("اضف امر ") or cmd_text.startswith("اضف اختصار ")) and rank >= 3:
         payload_cmd = cmd_text.split(" ", 2)[2].strip()
         if "=" in payload_cmd:
@@ -2352,12 +2465,19 @@ async def group_engine(event):
             cur.execute("REPLACE INTO aliases (chat_id, short_cmd, full_cmd) VALUES (?,?,?)", (chat_id, short_c, full_c)); db.commit()
             await event.reply(f"✅ تم حفظ الأمر `{short_c}` -> `{full_c}`")
         return
+
     if cmd_text.startswith("حذف امر ") and rank >= 3:
         cur.execute("DELETE FROM aliases WHERE chat_id=? AND short_cmd=?", (chat_id, cmd_text[9:].strip())); db.commit()
         await event.reply("🗑️ تم حذف الأمر."); return
     if cmd_text == "مسح الاوامر المضافه" and rank >= 3:
         cur.execute("DELETE FROM aliases WHERE chat_id=?", (chat_id,)); db.commit()
         await event.reply("🗑️ تم مسح الأوامر المضافة."); return
+
+    if cmd_text == "اضف رد" and rank >= 3:
+        pending_reply_wizard[wiz_key] = {"step": "ask_name", "trigger": ""}
+        await event.reply("ما اسم الرد الذي تريده")
+        return
+
     if cmd_text.startswith("اضف رد ") and rank >= 3:
         raw_payload = (event.raw_text or "")
         idx = raw_payload.find("اضف رد")
@@ -2374,6 +2494,7 @@ async def group_engine(event):
             cur.execute("REPLACE INTO replies (chat_id, trigger, response) VALUES (?,?,?)", (chat_id, trig, resp)); db.commit()
             await event.reply(f"✅ تم إضافة الرد: **{trig}**")
         return
+
     if cmd_text.startswith("حذف رد ") and rank >= 3:
         cur.execute("DELETE FROM replies WHERE chat_id=? AND trigger=?", (chat_id, cmd_text[7:].strip())); db.commit()
         await event.reply("🗑️ تم حذف الرد."); return
