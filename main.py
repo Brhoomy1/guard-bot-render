@@ -11,10 +11,10 @@ import asyncio
 import threading
 from collections import defaultdict
 from flask import Flask
-from telethon import TelegramClient, events
+from telethon import TelegramClient, events, Button
 from telethon.sessions import StringSession
 from telethon.tl.types import ChatBannedRights, ChannelParticipantsAdmins
-from telethon.tl.functions.channels import EditBannedRequest, EditCreatorRequest
+from telethon.tl.functions.channels import EditBannedRequest
 from telethon.tl.functions.messages import ExportChatInviteRequest
 from telethon.errors import FloodWaitError, UserAdminInvalidError, ChatAdminRequiredError
 
@@ -39,12 +39,15 @@ DEV_TAG = f"DEv :~  @{DEV_USERNAME}"
 # ------------------------------------------------------------------------------
 web_app = Flask("main")
 
+
 @web_app.route("/")
 def home():
     return f"{SOURCE_NAME}\n{DEV_TAG}"
 
+
 def run_flask():
     web_app.run(host="0.0.0.0", port=PORT, debug=False, use_reloader=False)
+
 
 # ------------------------------------------------------------------------------
 # عميل Telethon
@@ -62,6 +65,7 @@ else:
 DB_PATH = "birhm_telethon.db"
 db = sqlite3.connect(DB_PATH, check_same_thread=False)
 cur = db.cursor()
+
 
 def init_db():
     cur.execute("""CREATE TABLE IF NOT EXISTS groups (
@@ -127,6 +131,7 @@ def init_db():
         PRIMARY KEY (chat_id, user1)
     )""")
     db.commit()
+
 
 init_db()
 
@@ -232,21 +237,25 @@ active_fast_game = {}
 active_whispers = {}
 flood_tracker = defaultdict(list)
 
+
 # ------------------------------------------------------------------------------
 # دوال مساعدة
 # ------------------------------------------------------------------------------
 def mention_user(user) -> str:
-    name = (user.first_name or "مستخدم").replace("[", "").replace("]", "")
+    name = (getattr(user, "first_name", None) or "مستخدم").replace("[", "").replace("]", "")
     return f"[{name}](tg://user?id={user.id})"
+
 
 def is_dev(user) -> bool:
     if not user:
         return False
     if DEV_ID and user.id == DEV_ID:
         return True
-    if user.username and user.username.lower() == DEV_USERNAME.lower():
+    username = getattr(user, "username", None)
+    if username and username.lower() == DEV_USERNAME.lower():
         return True
     return False
+
 
 def get_user_rank(chat_id: int, user) -> int:
     if not user:
@@ -259,6 +268,7 @@ def get_user_rank(chat_id: int, user) -> int:
     ).fetchone()
     return row[0] if row else 0
 
+
 def set_user_rank(chat_id: int, user_id: int, level: int):
     if level <= 0:
         cur.execute("DELETE FROM ranks WHERE chat_id=? AND user_id=?", (chat_id, user_id))
@@ -269,6 +279,7 @@ def set_user_rank(chat_id: int, user_id: int, level: int):
         )
     db.commit()
 
+
 def add_points(chat_id: int, user_id: int, pts: int):
     cur.execute(
         "INSERT INTO user_stats (chat_id, user_id, messages, points) VALUES (?,?,0,?) "
@@ -277,9 +288,11 @@ def add_points(chat_id: int, user_id: int, pts: int):
     )
     db.commit()
 
+
 def is_group_active(chat_id: int) -> bool:
     row = cur.execute("SELECT active FROM groups WHERE chat_id=?", (chat_id,)).fetchone()
     return bool(row and row[0] == 1)
+
 
 def get_lock(chat_id: int, lock_key: str) -> bool:
     row = cur.execute(
@@ -287,6 +300,7 @@ def get_lock(chat_id: int, lock_key: str) -> bool:
         (chat_id, lock_key),
     ).fetchone()
     return bool(row and row[0] == 1)
+
 
 def set_lock(chat_id: int, lock_key: str, status: int):
     if lock_key == "all":
@@ -302,6 +316,7 @@ def set_lock(chat_id: int, lock_key: str, status: int):
             (chat_id, lock_key, status),
         )
     db.commit()
+
 
 def resolve_alias(chat_id: int, text: str) -> str:
     parts = text.strip().split(maxsplit=1)
@@ -319,6 +334,7 @@ def resolve_alias(chat_id: int, text: str) -> str:
         return f"{DEFAULT_ALIASES[first]} {rest}".strip()
     return text.strip()
 
+
 async def get_target_user(event, arg: str = ""):
     reply = await event.get_reply_message()
     if reply and reply.sender_id:
@@ -334,6 +350,7 @@ async def get_target_user(event, arg: str = ""):
             return None
     return None
 
+
 async def is_tg_admin(chat_id: int, user_id: int) -> bool:
     try:
         async for p in client.iter_participants(chat_id, filter=ChannelParticipantsAdmins):
@@ -343,13 +360,14 @@ async def is_tg_admin(chat_id: int, user_id: int) -> bool:
         pass
     return False
 
+
 def help_buttons():
-    from telethon import Button
     return [
         [Button.url(DEV_TAG, f"https://t.me/{DEV_USERNAME}")],
         [Button.inline("• الحماية •", b"help_locks"), Button.inline("• الإدارة •", b"help_admin")],
         [Button.inline("• الرتب •", b"help_ranks"), Button.inline("• الألعاب •", b"help_games")],
     ]
+
 
 # ------------------------------------------------------------------------------
 # أوامر الخاص (/start)
@@ -361,6 +379,7 @@ async def start_private(event):
             f"**{SOURCE_NAME}**\n{DEV_TAG}\n\nأضفني إلى مجموعتك وارفعني أدمن ثم أرسل: `تفعيل`",
             buttons=help_buttons(),
         )
+
 
 # ------------------------------------------------------------------------------
 # الترحيب وحماية البوتات
@@ -391,6 +410,7 @@ async def chat_action_handler(event):
             row = cur.execute("SELECT welcome FROM groups WHERE chat_id=?", (chat_id,)).fetchone()
             w_text = row[0] if row else "أهلاً بك {name} في {title}"
             await event.reply(w_text.format(name=mention_user(u), title=getattr(chat, "title", "")))
+
 
 # ------------------------------------------------------------------------------
 # فحص الأقفال
@@ -434,6 +454,7 @@ async def check_locks_and_delete(event, raw_text: str, user_id: int) -> bool:
         if len(flood_tracker[key]) >= 4:
             await msg.delete(); return True
     return False
+
 
 # ------------------------------------------------------------------------------
 # المحرك الرئيسي للمجموعات
@@ -573,13 +594,14 @@ async def group_engine(event):
             target = await client.get_entity(reply.sender_id)
             wid = f"{chat_id}_{event.id}"
             active_whispers[wid] = (sender.id, target.id, cmd_text[5:].strip())
-            from telethon import Button
             await event.reply(
                 f"💌 همسة إلى {mention_user(target)} من {mention_user(sender)}",
                 buttons=[[Button.inline("🔒 عرض الهمسة", f"whisper:{wid}".encode())]],
             )
-            try: await event.delete()
-            except Exception: pass
+            try:
+                await event.delete()
+            except Exception:
+                pass
         return
     if cmd_text.startswith("رفع "):
         title = cmd_text[4:].strip()
@@ -596,7 +618,7 @@ async def group_engine(event):
     if cmd_text in ("ايدي", "آيدي", "معلوماتي"):
         row = cur.execute("SELECT messages, points FROM user_stats WHERE chat_id=? AND user_id=?", (chat_id, sender.id)).fetchone()
         cnt, pts = (row[0], row[1]) if row else (0, 0)
-        uname = f"@{sender.username}" if sender.username else "لا يوجد"
+        uname = f"@{sender.username}" if getattr(sender, "username", None) else "لا يوجد"
         await event.reply(
             f"• الاسم: {mention_user(sender)}\n• اليوزر: {uname}\n• الآيدي: `{sender.id}`\n"
             f"• الرتبة: {RANK_NAMES.get(rank, 'عضو')}\n• الرسائل: {cnt}\n• النقاط: {pts}"
@@ -755,6 +777,7 @@ async def group_engine(event):
     if reply_row:
         await event.reply(reply_row[0])
 
+
 # ------------------------------------------------------------------------------
 # أزرار الكولباك والهمسة
 # ------------------------------------------------------------------------------
@@ -782,6 +805,7 @@ async def callbacks(event):
     if data in mapping:
         await event.edit(mapping[data], buttons=help_buttons())
 
+
 async def main():
     threading.Thread(target=run_flask, daemon=True).start()
     if USE_USER_SESSION and SESSION:
@@ -791,6 +815,7 @@ async def main():
     me = await client.get_me()
     print(f"Bot running -> {me.username or me.first_name}")
     await client.run_until_disconnected()
+
 
 if __name__ == "__main__":
     asyncio.run(main())
