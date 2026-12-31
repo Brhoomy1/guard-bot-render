@@ -22,7 +22,7 @@ from telethon.tl.types import ChatBannedRights, ChannelParticipantsAdmins, Docum
 from telethon.tl.functions.channels import EditBannedRequest, EditAdminRequest, GetFullChannelRequest
 from telethon.tl.functions.messages import ExportChatInviteRequest
 from telethon.tl.functions.users import GetFullUserRequest
-from telethon.errors import FloodWaitError, UserAdminInvalidError, ChatAdminRequiredError
+from telethon.errors import FloodWaitError, UserAdminInvalidError, ChatAdminRequiredError, MessageNotModifiedError
 
 # ------------------------------------------------------------------------------
 # المتغيرات الأساسية
@@ -1029,7 +1029,10 @@ async def send_youtube_audio(chat_id: int, reply_to_id: int, query: str, status_
         loop = asyncio.get_running_loop()
         audio_path, title = await loop.run_in_executor(None, _download_yt_audio_sync, query, tmp_dir)
         if not audio_path:
-            await status_msg.edit(f"❌ فشل جلب الصوت من يوتيوب: {title}")
+            try:
+                await status_msg.edit(f"❌ فشل جلب الصوت من يوتيوب: {title}")
+            except MessageNotModifiedError:
+                pass
             return
         await client.send_file(
             chat_id,
@@ -1817,7 +1820,7 @@ async def group_engine(event):
                 await event.reply(f"{ico} تم رفع {mention_user(target)} إلى قائمة **{title}**!")
                 return
 
-        title_to_cat = {v[1]: k for k, v in FUN_PROMO_MAP.values()}
+        title_to_cat = {v[1]: k for k, v in FUN_PROMO_MAP.items()}
         if cmd_text in title_to_cat:
             cat = title_to_cat[cmd_text]
             title, ico = FUN_LIST_TITLES[cat]
@@ -2560,10 +2563,13 @@ async def callbacks(event):
             game["o_name"] = (getattr(sender_obj, "first_name", None) or "لاعب").strip()
         x_ref = f"[{game['x_name']}](tg://user?id={game['x_id']})"
         o_ref = f"[{game['o_name']}](tg://user?id={game['o_id']})"
-        await event.edit(
-            f"🎮 لعبة إكس أو\n❌ {x_ref}  VS  ⭕ {o_ref}\nالدور الآن لـ: ❌ {x_ref}",
-            buttons=build_xo_board_buttons(gid, game["board"], locked=False),
-        )
+        try:
+            await event.edit(
+                f"🎮 لعبة إكس أو\n❌ {x_ref}  VS  ⭕ {o_ref}\nالدور الآن لـ: ❌ {x_ref}",
+                buttons=build_xo_board_buttons(gid, game["board"], locked=False),
+            )
+        except MessageNotModifiedError:
+            await event.answer()
         return
 
     if data.startswith("xo:move:"):
@@ -2597,28 +2603,37 @@ async def callbacks(event):
             win_ref = x_ref if winner == "X" else o_ref
             mark_ico = "❌" if winner == "X" else "⭕"
             add_stats(game["chat_id"], win_uid, pts=15, coins=35)
-            await event.edit(
-                f"🏆 انتهت اللعبة! الفائز هو {mark_ico} {win_ref}\n❌ {x_ref}  VS  ⭕ {o_ref}",
-                buttons=build_xo_board_buttons(gid, game["board"], locked=True),
-            )
+            try:
+                await event.edit(
+                    f"🏆 انتهت اللعبة! الفائز هو {mark_ico} {win_ref}\n❌ {x_ref}  VS  ⭕ {o_ref}",
+                    buttons=build_xo_board_buttons(gid, game["board"], locked=True),
+                )
+            except MessageNotModifiedError:
+                await event.answer()
             xo_games.pop(gid, None)
             return
         if winner == "DRAW":
             game["done"] = True
-            await event.edit(
-                f"🤝 تعادل!\n❌ {x_ref}  VS  ⭕ {o_ref}",
-                buttons=build_xo_board_buttons(gid, game["board"], locked=True),
-            )
+            try:
+                await event.edit(
+                    f"🤝 تعادل!\n❌ {x_ref}  VS  ⭕ {o_ref}",
+                    buttons=build_xo_board_buttons(gid, game["board"], locked=True),
+                )
+            except MessageNotModifiedError:
+                await event.answer()
             xo_games.pop(gid, None)
             return
 
         game["turn"] = "O" if symbol == "X" else "X"
         next_ref = o_ref if game["turn"] == "O" else x_ref
         next_ico = "⭕" if game["turn"] == "O" else "❌"
-        await event.edit(
-            f"🎮 لعبة إكس أو\n❌ {x_ref}  VS  ⭕ {o_ref}\nالدور الآن لـ: {next_ico} {next_ref}",
-            buttons=build_xo_board_buttons(gid, game["board"], locked=False),
-        )
+        try:
+            await event.edit(
+                f"🎮 لعبة إكس أو\n❌ {x_ref}  VS  ⭕ {o_ref}\nالدور الآن لـ: {next_ico} {next_ref}",
+                buttons=build_xo_board_buttons(gid, game["board"], locked=False),
+            )
+        except MessageNotModifiedError:
+            await event.answer()
         return
 
     if data.startswith("menu:"):
@@ -2633,33 +2648,51 @@ async def callbacks(event):
         }
         if sec in mapping:
             txt_m, btns = mapping[sec]
-            await event.edit(txt_m, buttons=btns)
+            try:
+                await event.edit(txt_m, buttons=btns)
+            except MessageNotModifiedError:
+                await event.answer()
         return
 
     if data.startswith("anti_t:"):
         _, key, page_s = data.split(":")
         toggle_anti_media(chat_id, key)
-        await event.edit(buttons=anti_media_buttons(chat_id, int(page_s)))
+        try:
+            await event.edit(buttons=anti_media_buttons(chat_id, int(page_s)))
+        except MessageNotModifiedError:
+            await event.answer()
         return
     if data.startswith("anti_p:"):
         page = int(data.split(":")[1])
-        await event.edit(buttons=anti_media_buttons(chat_id, page))
+        try:
+            await event.edit(buttons=anti_media_buttons(chat_id, page))
+        except MessageNotModifiedError:
+            await event.answer()
         return
 
     if data.startswith("fun_t:"):
         key = data.split(":")[1]
         toggle_fun(chat_id, key)
-        await event.edit(buttons=fun_settings_buttons(chat_id))
+        try:
+            await event.edit(buttons=fun_settings_buttons(chat_id))
+        except MessageNotModifiedError:
+            await event.answer()
         return
 
     if data.startswith("game_t:"):
         _, key, page_s = data.split(":")
         toggle_game(chat_id, key)
-        await event.edit(buttons=game_settings_buttons(chat_id, int(page_s)))
+        try:
+            await event.edit(buttons=game_settings_buttons(chat_id, int(page_s)))
+        except MessageNotModifiedError:
+            await event.answer()
         return
     if data.startswith("game_p:"):
         page = int(data.split(":")[1])
-        await event.edit(buttons=game_settings_buttons(chat_id, page))
+        try:
+            await event.edit(buttons=game_settings_buttons(chat_id, page))
+        except MessageNotModifiedError:
+            await event.answer()
         return
 
     if data.startswith("idwiz:"):
@@ -2675,14 +2708,23 @@ async def callbacks(event):
             sess["idx"] = (sess["idx"] + 1) % len(ID_TEMPLATES)
             cur.execute("UPDATE id_templates SET template_idx=? WHERE chat_id=?", (sess["idx"], cid)); db.commit()
             preview = render_id_card(cid, sender_obj, RANK_NAMES.get(get_user_rank(cid, sender_obj), "العضو"), 5, 0, 100, 0, 0, 6)
-            await event.edit(f"تغيير الايدي\n- : المشرف ~ ( {mention_user(sender_obj)} )\n- : هل تريد تعيين هذا الشكل ⚡.\n\n{preview}", buttons=id_wizard_buttons(skey))
+            try:
+                await event.edit(f"تغيير الايدي\n- : المشرف ~ ( {mention_user(sender_obj)} )\n- : هل تريد تعيين هذا الشكل ⚡.\n\n{preview}", buttons=id_wizard_buttons(skey))
+            except MessageNotModifiedError:
+                await event.answer()
         elif action == "ok":
             cur.execute("UPDATE id_templates SET template_idx=?, custom_template='' WHERE chat_id=?", (sess["idx"], cid)); db.commit()
             pending_id_wizard.pop(skey, None)
-            await event.edit("✅ تم تعيين كليشة الأيدي بنجاح.")
+            try:
+                await event.edit("✅ تم تعيين كليشة الأيدي بنجاح.")
+            except MessageNotModifiedError:
+                await event.answer()
         elif action == "cancel":
             pending_id_wizard.pop(skey, None)
-            await event.edit("❌ تم إلغاء تغيير الأيدي.")
+            try:
+                await event.edit("❌ تم إلغاء تغيير الأيدي.")
+            except MessageNotModifiedError:
+                await event.answer()
         return
 
     if data.startswith("whisper_pm:"):
