@@ -4,7 +4,9 @@
 # ==============================================================================
 import os
 import re
+import io
 import time
+import json
 import random
 import sqlite3
 import asyncio
@@ -14,7 +16,7 @@ from flask import Flask
 from telethon import TelegramClient, events, Button
 from telethon.sessions import StringSession
 from telethon.tl.types import ChatBannedRights, ChannelParticipantsAdmins
-from telethon.tl.functions.channels import EditBannedRequest
+from telethon.tl.functions.channels import EditBannedRequest, EditAdminRequest
 from telethon.tl.functions.messages import ExportChatInviteRequest
 from telethon.errors import FloodWaitError, UserAdminInvalidError, ChatAdminRequiredError
 
@@ -60,9 +62,9 @@ else:
     client = TelegramClient(StringSession(), API_ID, API_HASH)
 
 # ------------------------------------------------------------------------------
-# قاعدة البيانات (SQLite)
+# قاعدة البيانات الكاملة (SQLite)
 # ------------------------------------------------------------------------------
-DB_PATH = "birhm_telethon.db"
+DB_PATH = "birhm_full.db"
 db = sqlite3.connect(DB_PATH, check_same_thread=False)
 cur = db.cursor()
 
@@ -74,7 +76,15 @@ def init_db():
         active INTEGER DEFAULT 1,
         welcome TEXT DEFAULT 'أهلاً بك يا {name} في مجموعة {title} 🌹',
         rules TEXT DEFAULT 'يرجى الالتزام بقوانين المجموعة واحترام الجميع.',
-        max_warns INTEGER DEFAULT 3
+        max_warns INTEGER DEFAULT 3,
+        warn_action TEXT DEFAULT 'mute',
+        id_photo INTEGER DEFAULT 1,
+        anti_raid INTEGER DEFAULT 0,
+        anti_nuke INTEGER DEFAULT 1,
+        flood_limit INTEGER DEFAULT 4,
+        flood_window REAL DEFAULT 3.0,
+        banned_group INTEGER DEFAULT 0,
+        tag_name TEXT DEFAULT ''
     )""")
     cur.execute("""CREATE TABLE IF NOT EXISTS locks (
         chat_id INTEGER,
@@ -93,6 +103,10 @@ def init_db():
         user_id INTEGER,
         PRIMARY KEY (chat_id, user_id)
     )""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS global_bans (
+        user_id INTEGER PRIMARY KEY,
+        reason TEXT DEFAULT 'عام'
+    )""")
     cur.execute("""CREATE TABLE IF NOT EXISTS warns (
         chat_id INTEGER,
         user_id INTEGER,
@@ -105,17 +119,28 @@ def init_db():
         response TEXT,
         PRIMARY KEY (chat_id, trigger)
     )""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS global_replies (
+        trigger TEXT PRIMARY KEY,
+        response TEXT
+    )""")
     cur.execute("""CREATE TABLE IF NOT EXISTS aliases (
         chat_id INTEGER,
         short_cmd TEXT,
         full_cmd TEXT,
         PRIMARY KEY (chat_id, short_cmd)
     )""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS filters (
+        chat_id INTEGER,
+        word TEXT,
+        PRIMARY KEY (chat_id, word)
+    )""")
     cur.execute("""CREATE TABLE IF NOT EXISTS user_stats (
         chat_id INTEGER,
         user_id INTEGER,
         messages INTEGER DEFAULT 0,
         points INTEGER DEFAULT 0,
+        coins INTEGER DEFAULT 100,
+        last_daily REAL DEFAULT 0,
         PRIMARY KEY (chat_id, user_id)
     )""")
     cur.execute("""CREATE TABLE IF NOT EXISTS fun_titles (
@@ -130,13 +155,23 @@ def init_db():
         user2 INTEGER,
         PRIMARY KEY (chat_id, user1)
     )""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS notes (
+        chat_id INTEGER,
+        name TEXT,
+        content TEXT,
+        PRIMARY KEY (chat_id, name)
+    )""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS bot_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT
+    )""")
     db.commit()
 
 
 init_db()
 
 # ------------------------------------------------------------------------------
-# الرتب والأقفال والاختصارات
+# الرتب والأقفال والاختصارات العراقية الشاملة
 # ------------------------------------------------------------------------------
 RANK_NAMES = {
     0: "عضو",
@@ -153,13 +188,14 @@ RANK_NAMES = {
 ALL_LOCKS = {
     "الروابط": "links", "روابط": "links",
     "المعرفات": "usernames", "معرفات": "usernames", "اليوزرات": "usernames",
+    "التاج": "mention", "تاج": "mention",
     "التوجيه": "forward", "توجيه": "forward",
     "الصور": "photo", "صور": "photo",
     "الفيديو": "video", "فيديو": "video",
     "البصمات": "voice", "بصمات": "voice",
     "الصوت": "audio", "صوت": "audio",
     "الملصقات": "sticker", "ملصقات": "sticker",
-    "المتحركة": "animation", "متحركة": "animation", "متحركه": "animation",
+    "المتحركة": "animation", "متحركة": "animation", "متحركه": "animation", "المتحركه": "animation",
     "الملفات": "document", "ملفات": "document",
     "الجهات": "contact", "جهات": "contact",
     "الموقع": "location", "موقع": "location",
@@ -167,6 +203,9 @@ ALL_LOCKS = {
     "الدردشة": "chat", "الدردشه": "chat", "الشات": "chat",
     "البوتات": "bots", "بوتات": "bots",
     "الاستفتاء": "poll", "استفتاء": "poll",
+    "الشارحة": "spoiler", "الماركداون": "markdown",
+    "الانجليزية": "english", "العربية": "arabic",
+    "الاشعارات": "service", "الدخول": "service",
     "الكل": "all", "كل": "all",
 }
 
@@ -186,10 +225,11 @@ DEFAULT_ALIASES = {
     "id": "ايدي", "كش": "كشف",
     "ر": "الرابط", "قو": "القوانين",
     "اذ": "اذاعة", "احص": "الاحصائيات",
+    "كت": "كت تويت", "اسرع": "تسريع", "أسرع": "تسريع",
 }
 
 # ------------------------------------------------------------------------------
-# بيانات الألعاب والتسلية
+# بنوك الألعاب والتسلية العراقية
 # ------------------------------------------------------------------------------
 KAT_TWEET = [
     "شنو أكثر شي يخليك ترتاح نفسياً؟",
@@ -200,6 +240,8 @@ KAT_TWEET = [
     "شنو أكثر صفة تكرهها بالناس؟",
     "لو تربح مليار دينار هسه، شنو أول شي تشتريه؟",
     "تفضل الصراحة الجارحة لو المجاملة؟",
+    "شنو أغرب حلم شفته بحياتك؟",
+    "شنو الموقف اللي خلاك تتغير 180 درجة؟",
 ]
 
 SARAHA_LIST = [
@@ -208,6 +250,8 @@ SARAHA_LIST = [
     "بصراحة، جذبت على أهلك هذا الأسبوع؟",
     "بصراحة، لو خيروك بين الفلوس والحب شتختار؟",
     "بصراحة، عندك سر ما يعرفه غيرك؟",
+    "بصراحة، منو أول شخص تفكر بيه قبل ما تنام؟",
+    "بصراحة، راضي عن نفسك هالفترة؟",
 ]
 
 EQAB_LIST = [
@@ -215,27 +259,68 @@ EQAB_LIST = [
     "اكتب اسمك بالمقلوب 3 مرات بالكروب.",
     "اعترف بشي سويته بالطفولة.",
     "گول نكتة عراقية قوية هسه.",
+    "دز إيموجي عشوائي 10 مرات.",
+    "غير بايو حسابك لمدة ساعة لكلمة (أنا تابع للزعيم).",
 ]
 
 LO_KHAYAROK = [
     "لو خيروك: تعيش بدون نت سنة لو بدون تليفون شهر؟",
     "لو خيروك: تصير غني بس وحيد لو فقير بس محاط بالناس؟",
+    "لو خيروك: تسافر لأي دولة مجاناً لو تاخذ أحدث سيارة؟",
     "لو خيروك: تقرأ أفكار الناس لو تعرف المستقبل؟",
+    "لو خيروك: ترجع للماضي لو تروح للمستقبل؟",
+]
+
+RIDDLES = [
+    ("شيء يمشي بلا رجلين ويبكي بلا عينين، شنو هو؟", "الغيم"),
+    ("مدينة عراقية يُلقبها أهلها بالفيحاء، شنو هي؟", "البصرة"),
+    ("نهر يلتقي بدجلة في القرنة، شنو اسمه؟", "الفرات"),
+    ("شيء كلما زاد نقص، شنو هو؟", "العمر"),
+    ("بيت بلا أبواب ولا نوافذ، شنو هو؟", "بيت الشعر"),
+]
+
+PROVERBS = [
+    "اللي ما يعرف للصگر يشويه.",
+    "باب النجار مخلّع.",
+    "أبو المثل گال: الحجاية بالمليان.",
+    "على گد لحافك مد رجليك.",
+    "اللي يريد الدح ما يگول أح.",
+]
+
+JOKES = [
+    "مرة واحد راح للدكتور گله دكتور أنسى بسرعة، گله من شوكت؟ گله منو أنت؟ 😂",
+    "محشش سألوه شنو أكثر شي تحبه بالشتاء؟ گال الصوبة لأنها دافية وماتحجي! 😅",
+    "واحد اشترى ساعة ذكية، كل ما يباوع بيها تگله: روح اشتغل! 🤣",
+]
+
+FLAGS_QUIZ = [
+    ("🇮🇶", "العراق"),
+    ("🇪🇬", "مصر"),
+    ("🇸🇦", "السعودية"),
+    ("🇯🇴", "الأردن"),
+    ("🇹🇷", "تركيا"),
+    ("🇯🇵", "اليابان"),
 ]
 
 FAST_WORDS = [
     "بغداد", "العراق", "برمجة", "تيليكرام", "الزعيم", "المعلم",
-    "دجلة", "الفرات", "بصرة", "موصل", "كوت", "كربلاء", "حماية",
+    "دجلة", "الفرات", "بصرة", "موصل", "كوت", "كربلاء", "حماية", "نجف", "أربيل",
 ]
 
 FUN_RANKS = [
     "خبل", "ذكي", "ملك", "امير", "أمير", "اميره", "أميرة",
-    "اسد", "أسد", "ذيب", "حلو", "حلوه", "اسطورة", "فخر",
+    "اسد", "أسد", "ذيب", "حلو", "حلوه", "اسطورة", "فخر", "كبد", "حبيب", "نفس",
 ]
 
+# ذاكرة الألعاب والحماية الفورية
 active_fast_game = {}
+active_riddle_game = {}
+active_flag_game = {}
 active_whispers = {}
 flood_tracker = defaultdict(list)
+nuke_tracker = defaultdict(list)
+pending_afk = {}
+muted_chat_global = False
 
 
 # ------------------------------------------------------------------------------
@@ -280,18 +365,46 @@ def set_user_rank(chat_id: int, user_id: int, level: int):
     db.commit()
 
 
-def add_points(chat_id: int, user_id: int, pts: int):
+def ensure_group(chat_id: int, title: str = ""):
     cur.execute(
-        "INSERT INTO user_stats (chat_id, user_id, messages, points) VALUES (?,?,0,?) "
-        "ON CONFLICT(chat_id, user_id) DO UPDATE SET points = points + ?",
-        (chat_id, user_id, pts, pts),
+        "INSERT OR IGNORE INTO groups (chat_id, title, active) VALUES (?,?,1)",
+        (chat_id, title),
+    )
+    if title:
+        cur.execute("UPDATE groups SET title=? WHERE chat_id=?", (title, chat_id))
+    db.commit()
+
+
+def get_group_cfg(chat_id: int) -> dict:
+    ensure_group(chat_id)
+    row = cur.execute(
+        "SELECT title, active, welcome, rules, max_warns, warn_action, id_photo, anti_raid, "
+        "anti_nuke, flood_limit, flood_window, banned_group, tag_name FROM groups WHERE chat_id=?",
+        (chat_id,),
+    ).fetchone()
+    keys = [
+        "title", "active", "welcome", "rules", "max_warns", "warn_action",
+        "id_photo", "anti_raid", "anti_nuke", "flood_limit", "flood_window",
+        "banned_group", "tag_name",
+    ]
+    return dict(zip(keys, row))
+
+
+def add_stats(chat_id: int, user_id: int, msgs: int = 0, pts: int = 0, coins: int = 0):
+    cur.execute(
+        "INSERT INTO user_stats (chat_id, user_id, messages, points, coins, last_daily) "
+        "VALUES (?,?,?,?,?,0) ON CONFLICT(chat_id, user_id) DO UPDATE SET "
+        "messages = messages + ?, points = points + ?, coins = coins + ?",
+        (chat_id, user_id, msgs, pts, coins, msgs, pts, coins),
     )
     db.commit()
 
 
 def is_group_active(chat_id: int) -> bool:
-    row = cur.execute("SELECT active FROM groups WHERE chat_id=?", (chat_id,)).fetchone()
-    return bool(row and row[0] == 1)
+    row = cur.execute("SELECT active, banned_group FROM groups WHERE chat_id=?", (chat_id,)).fetchone()
+    if not row:
+        return False
+    return row[0] == 1 and row[1] == 0
 
 
 def get_lock(chat_id: int, lock_key: str) -> bool:
@@ -366,6 +479,7 @@ def help_buttons():
         [Button.url(DEV_TAG, f"https://t.me/{DEV_USERNAME}")],
         [Button.inline("• الحماية •", b"help_locks"), Button.inline("• الإدارة •", b"help_admin")],
         [Button.inline("• الرتب •", b"help_ranks"), Button.inline("• الألعاب •", b"help_games")],
+        [Button.inline("• المطور •", b"help_dev"), Button.inline("• الاختصارات •", b"help_aliases")],
     ]
 
 
@@ -374,50 +488,114 @@ def help_buttons():
 # ------------------------------------------------------------------------------
 @client.on(events.NewMessage(incoming=True, func=lambda e: e.is_private))
 async def start_private(event):
-    if event.raw_text.strip() in ("/start", "start"):
+    txt = (event.raw_text or "").strip()
+    sender = await event.get_sender()
+    if txt in ("/start", "start"):
         await event.reply(
             f"**{SOURCE_NAME}**\n{DEV_TAG}\n\nأضفني إلى مجموعتك وارفعني أدمن ثم أرسل: `تفعيل`",
             buttons=help_buttons(),
         )
+        return
+    if sender and is_dev(sender) and txt.startswith("اذاعة خاص "):
+        body = txt[11:].strip()
+        users = cur.execute("SELECT DISTINCT user_id FROM user_stats").fetchall()
+        sent = 0
+        for (uid,) in users:
+            try:
+                await client.send_message(uid, body)
+                sent += 1
+                await asyncio.sleep(0.25)
+            except FloodWaitError as e:
+                await asyncio.sleep(e.seconds)
+            except Exception:
+                pass
+        await event.reply(f"تمت الإذاعة الخاصة إلى **{sent}** مستخدم 📩")
 
 
 # ------------------------------------------------------------------------------
-# الترحيب وحماية البوتات
+# الترحيب + حماية البوتات + مكافحة التفليش والهجوم
 # ------------------------------------------------------------------------------
 @client.on(events.ChatAction)
 async def chat_action_handler(event):
     if not event.is_group:
         return
     chat_id = event.chat_id
-    if not is_group_active(chat_id):
+    cfg = get_group_cfg(chat_id)
+    if cfg["active"] != 1 or cfg["banned_group"] == 1:
         return
+
     if event.user_joined or event.user_added:
         users = await event.get_users()
         adder = await event.get_added_by()
         adder_rank = get_user_rank(chat_id, adder)
         chat = await event.get_chat()
+
+        # مكافحة الهجوم الجماعي (Anti-Raid)
+        if cfg["anti_raid"] == 1 and len(users) >= 3:
+            for u in users:
+                try:
+                    await client(EditBannedRequest(chat_id, u.id, ChatBannedRights(until_date=None, view_messages=True)))
+                except Exception:
+                    pass
+            await event.reply("🚨 تم تفعيل وضع الطوارئ وطرد دخول جماعي مشبوه!")
+            return
+
         for u in users:
+            gban = cur.execute("SELECT reason FROM global_bans WHERE user_id=?", (u.id,)).fetchone()
+            if gban:
+                try:
+                    await client(EditBannedRequest(chat_id, u.id, ChatBannedRights(until_date=None, view_messages=True)))
+                    await event.reply(f"⛔ تم طرد {mention_user(u)} (محظور عام - السبب: {gban[0]})")
+                except Exception:
+                    pass
+                continue
+
             if getattr(u, "bot", False) and get_lock(chat_id, "bots") and adder_rank < 3:
                 try:
-                    await client(EditBannedRequest(
-                        chat_id, u.id,
-                        ChatBannedRights(until_date=None, view_messages=True),
-                    ))
+                    await client(EditBannedRequest(chat_id, u.id, ChatBannedRights(until_date=None, view_messages=True)))
                     await event.reply(f"تم طرد البوت {mention_user(u)} 🔒")
                 except Exception:
                     pass
                 continue
-            row = cur.execute("SELECT welcome FROM groups WHERE chat_id=?", (chat_id,)).fetchone()
-            w_text = row[0] if row else "أهلاً بك {name} في {title}"
-            await event.reply(w_text.format(name=mention_user(u), title=getattr(chat, "title", "")))
+
+            if not get_lock(chat_id, "service"):
+                w_text = cfg["welcome"] or "أهلاً بك {name} في {title}"
+                await event.reply(w_text.format(name=mention_user(u), title=getattr(chat, "title", "")))
+
+    # مكافحة التفليش (سحب صلاحيات الأدمن إذا طرد/حظر عدة أعضاء بسرعة)
+    if (event.user_kicked or event.user_left) and cfg["anti_nuke"] == 1:
+        actor = await event.get_user()
+        if actor and get_user_rank(chat_id, actor) < 6:
+            now = time.time()
+            key = (chat_id, actor.id)
+            nuke_tracker[key] = [t for t in nuke_tracker[key] if now - t < 20.0]
+            nuke_tracker[key].append(now)
+            if len(nuke_tracker[key]) >= 3:
+                try:
+                    await client(EditAdminRequest(
+                        chat_id, actor.id,
+                        ChatBannedRights(until_date=None),
+                        rank="",
+                    ))
+                    await client.send_message(chat_id, f"🛡️ تم سحب صلاحيات {mention_user(actor)} لحماية المجموعة من التفليش!")
+                except Exception:
+                    pass
 
 
 # ------------------------------------------------------------------------------
-# فحص الأقفال
+# فحص الأقفال والكلمات الممنوعة
 # ------------------------------------------------------------------------------
-async def check_locks_and_delete(event, raw_text: str, user_id: int) -> bool:
+async def check_locks_and_delete(event, raw_text: str, user_id: int, cfg: dict) -> bool:
     chat_id = event.chat_id
     msg = event.message
+
+    # الكلمات الممنوعة (الفلاتر)
+    filters_rows = cur.execute("SELECT word FROM filters WHERE chat_id=?", (chat_id,)).fetchall()
+    for (w,) in filters_rows:
+        if w and w in raw_text:
+            await msg.delete()
+            return True
+
     if get_lock(chat_id, "chat"):
         await msg.delete(); return True
     if get_lock(chat_id, "forward") and msg.fwd_from:
@@ -425,6 +603,8 @@ async def check_locks_and_delete(event, raw_text: str, user_id: int) -> bool:
     if get_lock(chat_id, "links") and re.search(r"(https?://|t\.me/|www\.)", raw_text, re.I):
         await msg.delete(); return True
     if get_lock(chat_id, "usernames") and "@" in raw_text:
+        await msg.delete(); return True
+    if get_lock(chat_id, "mention") and msg.mentioned:
         await msg.delete(); return True
     if get_lock(chat_id, "photo") and msg.photo:
         await msg.delete(); return True
@@ -446,12 +626,18 @@ async def check_locks_and_delete(event, raw_text: str, user_id: int) -> bool:
         await msg.delete(); return True
     if get_lock(chat_id, "poll") and msg.poll:
         await msg.delete(); return True
+    if get_lock(chat_id, "english") and re.search(r"[A-Za-z]{4,}", raw_text):
+        await msg.delete(); return True
+    if get_lock(chat_id, "arabic") and re.search(r"[\u0600-\u06FF]{4,}", raw_text):
+        await msg.delete(); return True
     if get_lock(chat_id, "flood"):
         now = time.time()
         key = (chat_id, user_id)
-        flood_tracker[key] = [t for t in flood_tracker[key] if now - t < 3.0]
+        limit = int(cfg.get("flood_limit") or 4)
+        window = float(cfg.get("flood_window") or 3.0)
+        flood_tracker[key] = [t for t in flood_tracker[key] if now - t < window]
         flood_tracker[key].append(now)
-        if len(flood_tracker[key]) >= 4:
+        if len(flood_tracker[key]) >= limit:
             await msg.delete(); return True
     return False
 
@@ -461,38 +647,44 @@ async def check_locks_and_delete(event, raw_text: str, user_id: int) -> bool:
 # ------------------------------------------------------------------------------
 @client.on(events.NewMessage(incoming=True, func=lambda e: e.is_group))
 async def group_engine(event):
+    global muted_chat_global
     chat_id = event.chat_id
     sender = await event.get_sender()
     if not sender:
         return
 
-    cur.execute(
-        "INSERT INTO user_stats (chat_id, user_id, messages, points) VALUES (?,?,1,0) "
-        "ON CONFLICT(chat_id, user_id) DO UPDATE SET messages = messages + 1",
-        (chat_id, sender.id),
-    )
-    db.commit()
+    chat = await event.get_chat()
+    ensure_group(chat_id, getattr(chat, "title", ""))
+    add_stats(chat_id, sender.id, msgs=1)
 
     raw_text = (event.raw_text or "").strip()
     rank = get_user_rank(chat_id, sender)
     cmd_text = resolve_alias(chat_id, raw_text)
+    cfg = get_group_cfg(chat_id)
 
+    # فحص الحظر العام
+    gban = cur.execute("SELECT reason FROM global_bans WHERE user_id=?", (sender.id,)).fetchone()
+    if gban and not is_dev(sender):
+        try:
+            await client(EditBannedRequest(chat_id, sender.id, ChatBannedRights(until_date=None, view_messages=True)))
+            await event.delete()
+        except Exception:
+            pass
+        return
+
+    # تفعيل / تعطيل البوت
     if cmd_text == "تفعيل":
         if rank >= 2 or is_dev(sender) or (await is_tg_admin(chat_id, sender.id)):
-            chat = await event.get_chat()
-            title = getattr(chat, "title", "")
-            cur.execute(
-                "INSERT INTO groups (chat_id, title, active) VALUES (?,?,1) "
-                "ON CONFLICT(chat_id) DO UPDATE SET active=1, title=?",
-                (chat_id, title, title),
-            )
+            cur.execute("UPDATE groups SET active=1, banned_group=0 WHERE chat_id=?", (chat_id,))
             db.commit()
             if not is_dev(sender) and rank < 5:
                 set_user_rank(chat_id, sender.id, 5)
             await event.reply(f"تم التفعيل ✅\n**{SOURCE_NAME}**\n{DEV_TAG}")
         return
 
-    if not is_group_active(chat_id):
+    if cfg["banned_group"] == 1 and not is_dev(sender):
+        return
+    if cfg["active"] != 1:
         return
 
     if cmd_text == "تعطيل" and rank >= 4:
@@ -501,42 +693,76 @@ async def group_engine(event):
         await event.reply("تم التعطيل ⛔")
         return
 
-    muted = cur.execute(
-        "SELECT 1 FROM muted_users WHERE chat_id=? AND user_id=?",
-        (chat_id, sender.id),
-    ).fetchone()
-    if muted and rank < 2:
-        try:
-            await event.delete()
-        except Exception:
-            pass
+    # فحص كتم الدردشة العامة / المكتومين
+    if muted_chat_global and rank < 2:
+        try: await event.delete()
+        except Exception: pass
         return
 
+    muted = cur.execute("SELECT 1 FROM muted_users WHERE chat_id=? AND user_id=?", (chat_id, sender.id)).fetchone()
+    if muted and rank < 2:
+        try: await event.delete()
+        except Exception: pass
+        return
+
+    # إلغاء AFK التلقائي عند العودة
+    if sender.id in pending_afk:
+        reason_afk = pending_afk.pop(sender.id)
+        await event.reply(f"أهلاً بعودتك {mention_user(sender)} (كنت غائباً: {reason_afk})")
+
+    # فحص الأقفال للأعضاء (أقل من مميز)
     if rank < 1:
         try:
-            if await check_locks_and_delete(event, raw_text, sender.id):
+            if await check_locks_and_delete(event, raw_text, sender.id, cfg):
                 return
         except Exception:
             pass
 
-    # لعبة التسريع
+    # ==================== إجابات الألعاب النشطة ====================
     if chat_id in active_fast_game and raw_text == active_fast_game[chat_id]:
         word = active_fast_game.pop(chat_id)
-        add_points(chat_id, sender.id, 10)
-        await event.reply(f"🎉 كفو {mention_user(sender)}! أول واحد كتب **{word}** (+10 نقاط) 🏆")
+        add_stats(chat_id, sender.id, pts=10, coins=25)
+        await event.reply(f"🎉 كفو {mention_user(sender)}! كتب **{word}** أولاً (+10 نقاط، +25 عملة) 🏆")
         return
 
-    # الألعاب والتسلية
-    if cmd_text in ("الالعاب", "الألعاب", "العاب", "التسلية", "تسليه"):
+    if chat_id in active_riddle_game and raw_text == active_riddle_game[chat_id]:
+        ans = active_riddle_game.pop(chat_id)
+        add_stats(chat_id, sender.id, pts=15, coins=40)
+        await event.reply(f"🧠 صحيح! الجواب **{ans}** — فاز {mention_user(sender)} (+15 نقطة، +40 عملة)")
+        return
+
+    if chat_id in active_flag_game and raw_text == active_flag_game[chat_id]:
+        country = active_flag_game.pop(chat_id)
+        add_stats(chat_id, sender.id, pts=15, coins=40)
+        await event.reply(f"🌍 ممتاز! العلم يعود لـ **{country}** — فاز {mention_user(sender)} (+15 نقطة)")
+        return
+
+    # ==================== الأوامر الشاملة والاختصارات ====================
+    if cmd_text in ("الاوامر", "الأوامر", "مساعدة", "اوامر", "ترتيب الأوامر", "قائمة الاختصارات"):
         await event.reply(
-            "🎮 **الألعاب والتسلية:**\n"
-            "• `كت تويت` / `كت`\n• `صراحة`\n• `عقاب`\n• `لو خيروك`\n"
-            "• `تسريع` / `اسرع` (+10 نقاط)\n• `نقاطي` / `المتصدرين`\n"
-            "• `نسبة الحب` / `نسبة الجمال` / `نسبة الذكاء` / `نسبة الخبال`\n"
-            "• `زواج` / `طلاق`\n• `همسة`\n• `رفع` + لقب"
+            f"**{SOURCE_NAME}**\n{DEV_TAG}\n\n"
+            "• الحماية: `قفل/فتح` (الروابط، المعرفات، التاج، التوجيه، الصور، الفيديو، الملصقات، التكرار، البوتات، الكل)\n"
+            "• الإدارة: `حظر`، `طرد`، `كتم`، `تحذير`، `تثبيت`، `مسح`، `كتم الكل`، `الغاء كتم الكل`\n"
+            "• الرتب: `رفع/تنزيل` (مميز، ادمن، مدير، منشئ، مالك)\n"
+            "• الألعاب: `الالعاب`، `كت تويت`، `صراحة`، `عقاب`، `لو خيروك`، `حزورة`، `اعلام`، `امثال`، `نكتة`، `تسريع`، `راتب`، `تحويل`، `زواج`، `طلاق`، `همسة`",
+            buttons=help_buttons(),
         )
         return
-    if cmd_text in ("كت تويت", "كت"):
+
+    if cmd_text in ("الالعاب", "الألعاب", "العاب", "التسلية", "تسليه"):
+        await event.reply(
+            "🎮 **الألعاب والتسلية الكاملة:**\n"
+            "• `كت تويت` (`كت`) | `صراحة` | `عقاب` | `لو خيروك`\n"
+            "• `حزورة` | `اعلام` | `امثال` | `نكتة`\n"
+            "• `تسريع` (`اسرع`) | `نقاطي` | `المتصدرين` | `رصيدي` | `راتب` | `تحويل` (بالرد + رقم)\n"
+            "• `نسبة الحب` | `نسبة الجمال` | `نسبة الذكاء` | `نسبة الخبال` | `نسبة الكشخة`\n"
+            "• `زواج` | `طلاق` | `زوجتي` | `همسة` | `رفع` + لقب (`خبل`، `ذكي`، `ملك`، `اسد`...)\n"
+            "• `معلومة` | `حظي` | `تغيير` | `سمايلات`"
+        )
+        return
+
+    # ألعاب وتسلية
+    if cmd_text == "كت تويت":
         await event.reply(f"💬 {random.choice(KAT_TWEET)}"); return
     if cmd_text in ("صراحة", "صراحه"):
         await event.reply(f"🔥 {random.choice(SARAHA_LIST)}"); return
@@ -544,13 +770,36 @@ async def group_engine(event):
         await event.reply(f"😈 {random.choice(EQAB_LIST)}"); return
     if cmd_text == "لو خيروك":
         await event.reply(f"🤔 {random.choice(LO_KHAYAROK)}"); return
-    if cmd_text in ("تسريع", "اسرع", "أسرع"):
+    if cmd_text in ("حزورة", "لغز"):
+        q, a = random.choice(RIDDLES)
+        active_riddle_game[chat_id] = a
+        await event.reply(f"🧩 **حزورة:** {q}"); return
+    if cmd_text in ("اعلام", "أعلام", "علم"):
+        flag, country = random.choice(FLAGS_QUIZ)
+        active_flag_game[chat_id] = country
+        await event.reply(f"🏴 هذا علم أي دولة؟ {flag}"); return
+    if cmd_text in ("امثال", "أمثال", "مثل"):
+        await event.reply(f"📜 {random.choice(PROVERBS)}"); return
+    if cmd_text in ("نكتة", "نكته", "نكت"):
+        await event.reply(f"😂 {random.choice(JOKES)}"); return
+    if cmd_text == "معلومة":
+        await event.reply(f"💡 {random.choice(KAT_TWEET)}"); return
+    if cmd_text == "حظي":
+        await event.reply(f"🍀 حظك اليوم: **{random.randint(1, 100)}%**"); return
+    if cmd_text == "سمايلات":
+        await event.reply("🌹🔥⚡👑💎🎯🏆🛡️✨🎉❤️"); return
+    if cmd_text == "تغيير":
+        await event.reply(f"🔄 الاسم: **{sender.first_name or ''}** | اليوزر: @{sender.username or 'لا يوجد'}"); return
+    if cmd_text == "تسريع":
         word = random.choice(FAST_WORDS)
         active_fast_game[chat_id] = word
         await event.reply(f"⚡ أسرع واحد يكتب: `{word}`"); return
-    if cmd_text in ("نقاطي", "نقاط"):
-        row = cur.execute("SELECT points FROM user_stats WHERE chat_id=? AND user_id=?", (chat_id, sender.id)).fetchone()
-        await event.reply(f"🏅 نقاطك: **{row[0] if row else 0}**"); return
+
+    if cmd_text in ("نقاطي", "نقاط", "رصيدي"):
+        row = cur.execute("SELECT messages, points, coins FROM user_stats WHERE chat_id=? AND user_id=?", (chat_id, sender.id)).fetchone()
+        m, p, c = row if row else (0, 0, 100)
+        await event.reply(f"🏅 {mention_user(sender)}\n• الرسائل: **{m}**\n• النقاط: **{p}**\n• العملات: **{c}**"); return
+
     if cmd_text in ("المتصدرين", "توب"):
         rows = cur.execute(
             "SELECT user_id, points FROM user_stats WHERE chat_id=? AND points > 0 ORDER BY points DESC LIMIT 10",
@@ -560,6 +809,35 @@ async def group_engine(event):
             await event.reply("لا توجد نقاط مسجلة بعد."); return
         lines = ["🏆 **المتصدرين:**\n"] + [f"{i}. [{uid}](tg://user?id={uid}) — **{pts}**" for i, (uid, pts) in enumerate(rows, 1)]
         await event.reply("\n".join(lines)); return
+
+    if cmd_text == "راتب":
+        row = cur.execute("SELECT last_daily FROM user_stats WHERE chat_id=? AND user_id=?", (chat_id, sender.id)).fetchone()
+        last_d = row[0] if row else 0
+        now = time.time()
+        if now - last_d < 86400:
+            rem = int((86400 - (now - last_d)) // 3600)
+            await event.reply(f"⏳ استلمت راتبك، ارجع بعد **{rem}** ساعة."); return
+        bonus = random.randint(50, 150)
+        cur.execute("UPDATE user_stats SET coins = coins + ?, last_daily = ? WHERE chat_id=? AND user_id=?", (bonus, now, chat_id, sender.id))
+        db.commit()
+        await event.reply(f"💰 استلمت راتبك اليومي: **+{bonus}** عملة"); return
+
+    if cmd_text.startswith("تحويل "):
+        amt_s = cmd_text[6:].strip()
+        reply = await event.get_reply_message()
+        if amt_s.isdigit() and reply and reply.sender_id:
+            amt = int(amt_s)
+            if amt <= 0 or reply.sender_id == sender.id:
+                return
+            row = cur.execute("SELECT coins FROM user_stats WHERE chat_id=? AND user_id=?", (chat_id, sender.id)).fetchone()
+            bal = row[0] if row else 0
+            if bal < amt:
+                await event.reply("❌ رصيدك غير كافٍ."); return
+            add_stats(chat_id, sender.id, coins=-amt)
+            add_stats(chat_id, reply.sender_id, coins=amt)
+            await event.reply(f"💸 تم تحويل **{amt}** عملة إلى [{reply.sender_id}](tg://user?id={reply.sender_id})")
+        return
+
     if cmd_text == "نسبة الحب":
         reply = await event.get_reply_message()
         if reply and reply.sender_id:
@@ -568,12 +846,14 @@ async def group_engine(event):
         else:
             await event.reply("رد على رسالة الشخص أولاً.")
         return
+
     for label in ("نسبة الجمال", "نسبة الذكاء", "نسبة الخبال", "نسبة الكشخة"):
         if cmd_text == label:
             reply = await event.get_reply_message()
             target = await client.get_entity(reply.sender_id) if (reply and reply.sender_id) else sender
             await event.reply(f"✨ {label} لـ {mention_user(target)}: **{random.randint(1, 100)}%**")
             return
+
     if cmd_text == "زواج":
         reply = await event.get_reply_message()
         if not (reply and reply.sender_id):
@@ -584,10 +864,20 @@ async def group_engine(event):
         cur.execute("REPLACE INTO marriages (chat_id, user1, user2) VALUES (?,?,?)", (chat_id, sender.id, partner.id))
         db.commit()
         await event.reply(f"💍 تم عقد قران {mention_user(sender)} على {mention_user(partner)}"); return
+
+    if cmd_text == "زوجتي":
+        row = cur.execute("SELECT user2 FROM marriages WHERE chat_id=? AND user1=?", (chat_id, sender.id)).fetchone()
+        if row:
+            await event.reply(f"💍 زوجتك/شريكك: [{row[0]}](tg://user?id={row[0]})")
+        else:
+            await event.reply("أنت أعزب حالياً.")
+        return
+
     if cmd_text == "طلاق":
         cur.execute("DELETE FROM marriages WHERE chat_id=? AND (user1=? OR user2=?)", (chat_id, sender.id, sender.id))
         db.commit()
         await event.reply(f"💔 تم الطلاق لـ {mention_user(sender)}"); return
+
     if cmd_text.startswith("همسة "):
         reply = await event.get_reply_message()
         if reply and reply.sender_id:
@@ -598,11 +888,10 @@ async def group_engine(event):
                 f"💌 همسة إلى {mention_user(target)} من {mention_user(sender)}",
                 buttons=[[Button.inline("🔒 عرض الهمسة", f"whisper:{wid}".encode())]],
             )
-            try:
-                await event.delete()
-            except Exception:
-                pass
+            try: await event.delete()
+            except Exception: pass
         return
+
     if cmd_text.startswith("رفع "):
         title = cmd_text[4:].strip()
         reply = await event.get_reply_message()
@@ -612,26 +901,54 @@ async def group_engine(event):
             db.commit()
             await event.reply(f"تم رفع {mention_user(target)} إلى **{title}**"); return
 
-    # الأوامر والمعلومات
-    if cmd_text in ("الاوامر", "الأوامر", "مساعدة", "اوامر"):
-        await event.reply(f"**{SOURCE_NAME}**\n{DEV_TAG}", buttons=help_buttons()); return
+    if cmd_text.startswith("م ") or cmd_text == "م":
+        reason = cmd_text[1:].strip() or "مشغول"
+        pending_afk[sender.id] = reason
+        await event.reply(f"💤 تم تفعيل وضع الغياب لـ {mention_user(sender)} ({reason})"); return
+
+    # ==================== المعلومات والأيدي ====================
     if cmd_text in ("ايدي", "آيدي", "معلوماتي"):
-        row = cur.execute("SELECT messages, points FROM user_stats WHERE chat_id=? AND user_id=?", (chat_id, sender.id)).fetchone()
-        cnt, pts = (row[0], row[1]) if row else (0, 0)
+        row = cur.execute("SELECT messages, points, coins FROM user_stats WHERE chat_id=? AND user_id=?", (chat_id, sender.id)).fetchone()
+        cnt, pts, coins = row if row else (0, 0, 100)
+        titles = cur.execute("SELECT title FROM fun_titles WHERE chat_id=? AND user_id=?", (chat_id, sender.id)).fetchall()
+        t_str = "، ".join(t[0] for t in titles) if titles else "لا يوجد"
         uname = f"@{sender.username}" if getattr(sender, "username", None) else "لا يوجد"
-        await event.reply(
+        caption = (
             f"• الاسم: {mention_user(sender)}\n• اليوزر: {uname}\n• الآيدي: `{sender.id}`\n"
-            f"• الرتبة: {RANK_NAMES.get(rank, 'عضو')}\n• الرسائل: {cnt}\n• النقاط: {pts}"
-        ); return
+            f"• الرتبة: {RANK_NAMES.get(rank, 'عضو')}\n• الألقاب: {t_str}\n"
+            f"• الرسائل: {cnt} | النقاط: {pts} | العملات: {coins}"
+        )
+        if cfg["id_photo"] == 1:
+            try:
+                buf = io.BytesIO()
+                photos = await client.get_profile_photos(sender.id, limit=1)
+                if photos:
+                    await client.download_media(photos[0], file=buf)
+                    buf.seek(0)
+                    await event.reply(caption, file=buf)
+                    return
+            except Exception:
+                pass
+        await event.reply(caption); return
+
+    if cmd_text == "تفعيل الايدي بالصوره" and rank >= 3:
+        cur.execute("UPDATE groups SET id_photo=1 WHERE chat_id=?", (chat_id,)); db.commit()
+        await event.reply("تم تفعيل صورة الأيدي ✅"); return
+    if cmd_text == "تعطيل الايدي بالصوره" and rank >= 3:
+        cur.execute("UPDATE groups SET id_photo=0 WHERE chat_id=?", (chat_id,)); db.commit()
+        await event.reply("تم تعطيل صورة الأيدي ⛔"); return
+
     if cmd_text == "رتبتي":
         await event.reply(f"رتبتك: **{RANK_NAMES.get(rank, 'عضو')}**"); return
+
     if cmd_text.startswith("كشف"):
         target = await get_target_user(event, cmd_text.replace("كشف", "", 1)) or sender
         t_rank = get_user_rank(chat_id, target)
         await event.reply(f"• الاسم: {mention_user(target)}\n• الآيدي: `{target.id}`\n• الرتبة: {RANK_NAMES.get(t_rank, 'عضو')}"); return
+
     if cmd_text == "القوانين":
-        row = cur.execute("SELECT rules FROM groups WHERE chat_id=?", (chat_id,)).fetchone()
-        await event.reply(f"📜 {row[0]}"); return
+        await event.reply(f"📜 {cfg['rules']}"); return
+
     if cmd_text == "الرابط" and rank >= 2:
         try:
             invite = await client(ExportChatInviteRequest(chat_id))
@@ -640,13 +957,21 @@ async def group_engine(event):
             await event.reply("تحقق من صلاحيات البوت.")
         return
 
-    # قفل وفتح
+    if cmd_text == "الادمنية" and rank >= 2:
+        rows = cur.execute("SELECT user_id, rank_level FROM ranks WHERE chat_id=? AND rank_level>=2", (chat_id,)).fetchall()
+        if not rows:
+            await event.reply("لا يوجد إداريون مرفوعون في قاعدة البيانات."); return
+        lines = ["👮 **إداريو المجموعة:**"] + [f"• [{uid}](tg://user?id={uid}) — {RANK_NAMES.get(lvl, 'ادمن')}" for uid, lvl in rows]
+        await event.reply("\n".join(lines)); return
+
+    # ==================== الأقفال والفلترة ====================
     if cmd_text.startswith("قفل ") and rank >= 2:
         item = cmd_text[4:].strip()
         if item in ALL_LOCKS:
             set_lock(chat_id, ALL_LOCKS[item], 1)
             await event.reply(f"تم قفل {item} 🔒")
         return
+
     if cmd_text.startswith("فتح ") and rank >= 2:
         item = cmd_text[4:].strip()
         if item in ALL_LOCKS:
@@ -654,7 +979,46 @@ async def group_engine(event):
             await event.reply(f"تم فتح {item} 🔓")
         return
 
-    # العقوبات
+    if cmd_text == "الاعدادات" and rank >= 2:
+        locked_list = [k for k, v in ALL_LOCKS.items() if k != "الكل" and get_lock(chat_id, v)]
+        await event.reply(
+            f"⚙️ **إعدادات المجموعة:**\n"
+            f"• حد التحذيرات: {cfg['max_warns']} ({cfg['warn_action']})\n"
+            f"• التكرار: {cfg['flood_limit']} رسائل / {cfg['flood_window']}ث\n"
+            f"• مكافحة التفليش: {'مفعل' if cfg['anti_nuke'] else 'معطل'}\n"
+            f"• وضع الطوارئ: {'مفعل' if cfg['anti_raid'] else 'معطل'}\n"
+            f"• الأقفال المفعلة: {', '.join(dict.fromkeys(locked_list)) or 'لا يوجد'}"
+        ); return
+
+    if cmd_text.startswith("منع ") and rank >= 3:
+        w = cmd_text[4:].strip()
+        cur.execute("REPLACE INTO filters (chat_id, word) VALUES (?,?)", (chat_id, w)); db.commit()
+        await event.reply(f"تم منع الكلمة: `{w}` 🚫"); return
+
+    if cmd_text.startswith("الغاء منع ") and rank >= 3:
+        w = cmd_text[10:].strip()
+        cur.execute("DELETE FROM filters WHERE chat_id=? AND word=?", (chat_id, w)); db.commit()
+        await event.reply(f"تم إلغاء منع الكلمة: `{w}` ✅"); return
+
+    if cmd_text.startswith("وضع تكرار ") and rank >= 3:
+        parts = cmd_text[10:].strip().split()
+        if parts and parts[0].isdigit():
+            cur.execute("UPDATE groups SET flood_limit=? WHERE chat_id=?", (int(parts[0]), chat_id)); db.commit()
+            await event.reply(f"تم ضبط حد التكرار إلى **{parts[0]}** رسائل ✅"); return
+
+    if cmd_text == "تفعيل الطوارئ" and rank >= 4:
+        cur.execute("UPDATE groups SET anti_raid=1 WHERE chat_id=?", (chat_id,)); db.commit()
+        await event.reply("🚨 تم تفعيل وضع الطوارئ"); return
+    if cmd_text == "تعطيل الطوارئ" and rank >= 4:
+        cur.execute("UPDATE groups SET anti_raid=0 WHERE chat_id=?", (chat_id,)); db.commit()
+        await event.reply("✅ تم تعطيل وضع الطوارئ"); return
+
+    # ==================== العقوبات والإدارة ====================
+    if cmd_text == "كتم الكل" and rank >= 4:
+        muted_chat_global = True; await event.reply("🔇 تم كتم الدردشة للجميع"); return
+    if cmd_text == "الغاء كتم الكل" and rank >= 4:
+        muted_chat_global = False; await event.reply("🔊 تم فتح الدردشة للجميع"); return
+
     if cmd_text.startswith("حظر") and rank >= 2:
         target = await get_target_user(event, cmd_text[3:])
         if target and get_user_rank(chat_id, target) < rank:
@@ -664,12 +1028,14 @@ async def group_engine(event):
             except (UserAdminInvalidError, ChatAdminRequiredError):
                 await event.reply("لا أستطيع حظر هذا العضو.")
         return
+
     if cmd_text.startswith("الغاء الحظر") and rank >= 2:
         target = await get_target_user(event, cmd_text[11:])
         if target:
             await client(EditBannedRequest(chat_id, target.id, ChatBannedRights(until_date=None)))
             await event.reply(f"تم إلغاء حظر {mention_user(target)} ✅")
         return
+
     if cmd_text.startswith("طرد") and rank >= 2:
         target = await get_target_user(event, cmd_text[3:])
         if target and get_user_rank(chat_id, target) < rank:
@@ -677,41 +1043,59 @@ async def group_engine(event):
             await client(EditBannedRequest(chat_id, target.id, ChatBannedRights(until_date=None)))
             await event.reply(f"تم طرد {mention_user(target)} 👋")
         return
+
     if cmd_text.startswith("كتم") and rank >= 2:
         target = await get_target_user(event, cmd_text[3:])
         if target and get_user_rank(chat_id, target) < rank:
-            cur.execute("REPLACE INTO muted_users (chat_id, user_id) VALUES (?,?)", (chat_id, target.id))
-            db.commit()
+            cur.execute("REPLACE INTO muted_users (chat_id, user_id) VALUES (?,?)", (chat_id, target.id)); db.commit()
             await event.reply(f"تم كتم {mention_user(target)} 🔇")
         return
+
     if cmd_text.startswith("الغاء الكتم") and rank >= 2:
         target = await get_target_user(event, cmd_text[11:])
         if target:
-            cur.execute("DELETE FROM muted_users WHERE chat_id=? AND user_id=?", (chat_id, target.id))
-            db.commit()
+            cur.execute("DELETE FROM muted_users WHERE chat_id=? AND user_id=?", (chat_id, target.id)); db.commit()
             await event.reply(f"تم إلغاء كتم {mention_user(target)} 🔊")
         return
+
     if cmd_text.startswith("تحذير") and rank >= 2:
         target = await get_target_user(event, cmd_text[5:])
         if target and get_user_rank(chat_id, target) < rank:
             row = cur.execute("SELECT count FROM warns WHERE chat_id=? AND user_id=?", (chat_id, target.id)).fetchone()
             new_c = (row[0] if row else 0) + 1
-            cur.execute("REPLACE INTO warns (chat_id, user_id, count) VALUES (?,?,?)", (chat_id, target.id, new_c))
-            db.commit()
-            if new_c >= 3:
-                cur.execute("REPLACE INTO muted_users (chat_id, user_id) VALUES (?,?)", (chat_id, target.id))
+            limit_w = int(cfg["max_warns"] or 3)
+            cur.execute("REPLACE INTO warns (chat_id, user_id, count) VALUES (?,?,?)", (chat_id, target.id, new_c)); db.commit()
+            if new_c >= limit_w:
                 cur.execute("DELETE FROM warns WHERE chat_id=? AND user_id=?", (chat_id, target.id))
+                if cfg["warn_action"] == "ban":
+                    await client(EditBannedRequest(chat_id, target.id, ChatBannedRights(until_date=None, view_messages=True)))
+                    await event.reply(f"وصل {mention_user(target)} إلى الحد الأقصى للتحذيرات وتم حظره 🚫")
+                else:
+                    cur.execute("REPLACE INTO muted_users (chat_id, user_id) VALUES (?,?)", (chat_id, target.id))
+                    await event.reply(f"وصل {mention_user(target)} إلى {limit_w}/{limit_w} تحذيرات وتم كتمه 🔇")
                 db.commit()
-                await event.reply(f"وصل {mention_user(target)} إلى 3/3 تحذيرات وتم كتمه 🔇")
             else:
-                await event.reply(f"تحذير {mention_user(target)} ({new_c}/3) ⚠️")
+                await event.reply(f"تحذير {mention_user(target)} ({new_c}/{limit_w}) ⚠️")
         return
+
+    if cmd_text.startswith("مسح التحذيرات") and rank >= 2:
+        target = await get_target_user(event, cmd_text[13:])
+        if target:
+            cur.execute("DELETE FROM warns WHERE chat_id=? AND user_id=?", (chat_id, target.id)); db.commit()
+            await event.reply(f"تم مسح تحذيرات {mention_user(target)} ✅")
+        return
+
     if cmd_text == "تثبيت" and rank >= 2:
         reply = await event.get_reply_message()
         if reply:
             await client.pin_message(chat_id, reply.id, notify=False)
             await event.reply("تم التثبيت 📌")
         return
+
+    if cmd_text == "الغاء التثبيت" and rank >= 2:
+        await client.unpin_message(chat_id)
+        await event.reply("تم إلغاء التثبيت ✅"); return
+
     if cmd_text.startswith("مسح ") and rank >= 2:
         num_s = cmd_text[4:].strip()
         if num_s.isdigit():
@@ -727,6 +1111,7 @@ async def group_engine(event):
         "رفع مدير": (3, 4), "تنزيل مدير": (0, 4),
         "رفع منشئ": (4, 5), "تنزيل منشئ": (0, 5),
         "رفع مالك": (5, 6), "تنزيل مالك": (0, 6),
+        "رفع مالك اساسي": (6, 7), "تنزيل مالك اساسي": (0, 7),
     }
     for key, (new_lvl, req_lvl) in rank_cmds.items():
         if cmd_text.startswith(key) and rank >= req_lvl:
@@ -737,30 +1122,45 @@ async def group_engine(event):
                 await event.reply(f"تم {act} {mention_user(target)} إلى **{RANK_NAMES.get(new_lvl, 'عضو')}** ✅")
             return
 
-    # إعدادات وردود
+    # الترحيب، القوانين، الملاحظات، الردود، الاختصارات
     if cmd_text.startswith("ضع ترحيب ") and rank >= 3:
-        cur.execute("UPDATE groups SET welcome=? WHERE chat_id=?", (cmd_text[9:].strip(), chat_id))
-        db.commit(); await event.reply("تم حفظ الترحيب ✅"); return
+        cur.execute("UPDATE groups SET welcome=? WHERE chat_id=?", (cmd_text[9:].strip(), chat_id)); db.commit()
+        await event.reply("تم حفظ الترحيب ✅"); return
     if cmd_text.startswith("ضع قوانين ") and rank >= 3:
-        cur.execute("UPDATE groups SET rules=? WHERE chat_id=?", (cmd_text[10:].strip(), chat_id))
-        db.commit(); await event.reply("تم حفظ القوانين ✅"); return
+        cur.execute("UPDATE groups SET rules=? WHERE chat_id=?", (cmd_text[10:].strip(), chat_id)); db.commit()
+        await event.reply("تم حفظ القوانين ✅"); return
     if cmd_text.startswith("اضف رد ") and rank >= 3 and "|" in cmd_text:
         trig, resp = cmd_text[7:].strip().split("|", 1)
-        cur.execute("REPLACE INTO replies (chat_id, trigger, response) VALUES (?,?,?)", (chat_id, trig.strip(), resp.strip()))
-        db.commit(); await event.reply(f"تم إضافة الرد: **{trig.strip()}** ✅"); return
+        cur.execute("REPLACE INTO replies (chat_id, trigger, response) VALUES (?,?,?)", (chat_id, trig.strip(), resp.strip())); db.commit()
+        await event.reply(f"تم إضافة الرد: **{trig.strip()}** ✅"); return
     if cmd_text.startswith("حذف رد ") and rank >= 3:
         trig = cmd_text[7:].strip()
-        cur.execute("DELETE FROM replies WHERE chat_id=? AND trigger=?", (chat_id, trig))
-        db.commit(); await event.reply(f"تم حذف الرد: **{trig}** 🗑️"); return
+        cur.execute("DELETE FROM replies WHERE chat_id=? AND trigger=?", (chat_id, trig)); db.commit()
+        await event.reply(f"تم حذف الرد: **{trig}** 🗑️"); return
+    if cmd_text.startswith("اضف اختصار ") and rank >= 3 and "=" in cmd_text:
+        short_c, full_c = cmd_text[11:].strip().split("=", 1)
+        cur.execute("REPLACE INTO aliases (chat_id, short_cmd, full_cmd) VALUES (?,?,?)", (chat_id, short_c.strip(), full_c.strip())); db.commit()
+        await event.reply(f"تم حفظ الاختصار `{short_c.strip()}` -> `{full_c.strip()}` ✅"); return
+    if cmd_text.startswith("حفظ ملاحظة ") and rank >= 2 and "|" in cmd_text:
+        n_name, n_txt = cmd_text[12:].strip().split("|", 1)
+        cur.execute("REPLACE INTO notes (chat_id, name, content) VALUES (?,?,?)", (chat_id, n_name.strip(), n_txt.strip())); db.commit()
+        await event.reply(f"تم حفظ الملاحظة **{n_name.strip()}** 📝"); return
+    if cmd_text.startswith("ملاحظة "):
+        n_name = cmd_text[7:].strip()
+        row = cur.execute("SELECT content FROM notes WHERE chat_id=? AND name=?", (chat_id, n_name)).fetchone()
+        if row:
+            await event.reply(f"📝 {row[0]}"); return
 
-    # المطور
+    # ==================== أوامر المطور الأساسي ====================
     if is_dev(sender):
         if cmd_text == "الاحصائيات":
-            g_cnt = cur.execute("SELECT COUNT(*) FROM groups WHERE active=1").fetchone()[0]
+            g_cnt = cur.execute("SELECT COUNT(*) FROM groups WHERE active=1 AND banned_group=0").fetchone()[0]
             r_cnt = cur.execute("SELECT COUNT(*) FROM ranks").fetchone()[0]
-            await event.reply(f"• المجموعات: {g_cnt}\n• الرتب: {r_cnt}\n{DEV_TAG}"); return
+            gb_cnt = cur.execute("SELECT COUNT(*) FROM global_bans").fetchone()[0]
+            await event.reply(f"• المجموعات: {g_cnt}\n• الرتب: {r_cnt}\n• المحظورين عام: {gb_cnt}\n{DEV_TAG}"); return
+
         if cmd_text.startswith("اذاعة ") and len(cmd_text) > 6:
-            groups = cur.execute("SELECT chat_id FROM groups WHERE active=1").fetchall()
+            groups = cur.execute("SELECT chat_id FROM groups WHERE active=1 AND banned_group=0").fetchall()
             sent = 0
             for (gid,) in groups:
                 try:
@@ -773,9 +1173,49 @@ async def group_engine(event):
                     pass
             await event.reply(f"تمت الإذاعة إلى **{sent}** مجموعة 📢"); return
 
+        if cmd_text.startswith("اضف رد عام ") and "|" in cmd_text:
+            trig, resp = cmd_text[11:].strip().split("|", 1)
+            cur.execute("REPLACE INTO global_replies (trigger, response) VALUES (?,?)", (trig.strip(), resp.strip())); db.commit()
+            await event.reply(f"تم إضافة رد عام: **{trig.strip()}** 🌐"); return
+
+        if cmd_text.startswith("حظر عام"):
+            target = await get_target_user(event, cmd_text[8:])
+            if target:
+                cur.execute("REPLACE INTO global_bans (user_id, reason) VALUES (?,?)", (target.id, "مطور")); db.commit()
+                await event.reply(f"⛔ تم حظر {mention_user(target)} عاماً."); return
+
+        if cmd_text.startswith("الغاء حظر عام"):
+            target = await get_target_user(event, cmd_text[14:])
+            if target:
+                cur.execute("DELETE FROM global_bans WHERE user_id=?", (target.id,)); db.commit()
+                await event.reply(f"✅ تم فك الحظر العام عن {mention_user(target)}."); return
+
+        if cmd_text == "حظر المجموعة":
+            cur.execute("UPDATE groups SET banned_group=1 WHERE chat_id=?", (chat_id,)); db.commit()
+            await event.reply("🚫 تم حظر المجموعة من استخدام البوت."); return
+
+        if cmd_text == "الغاء حظر المجموعة":
+            cur.execute("UPDATE groups SET banned_group=0, active=1 WHERE chat_id=?", (chat_id,)); db.commit()
+            await event.reply("✅ تم فك الحظر عن المجموعة."); return
+
+        if cmd_text == "نسخة احتياطية":
+            data = {
+                "groups": cur.execute("SELECT * FROM groups").fetchall(),
+                "ranks": cur.execute("SELECT * FROM ranks").fetchall(),
+                "replies": cur.execute("SELECT * FROM replies").fetchall(),
+                "global_bans": cur.execute("SELECT * FROM global_bans").fetchall(),
+            }
+            buf = io.BytesIO(json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
+            buf.name = "birhm_backup.json"
+            await event.reply("📦 نسخة احتياطية لقاعدة البيانات:", file=buf); return
+
+    # الردود الخاصة والعامة
     reply_row = cur.execute("SELECT response FROM replies WHERE chat_id=? AND trigger=?", (chat_id, raw_text)).fetchone()
     if reply_row:
-        await event.reply(reply_row[0])
+        await event.reply(reply_row[0]); return
+    g_reply_row = cur.execute("SELECT response FROM global_replies WHERE trigger=?", (raw_text,)).fetchone()
+    if g_reply_row:
+        await event.reply(g_reply_row[0])
 
 
 # ------------------------------------------------------------------------------
@@ -797,10 +1237,12 @@ async def callbacks(event):
         return
 
     mapping = {
-        "help_locks": "🔒 `قفل/فتح` (الروابط، المعرفات، التوجيه، الصور، الفيديو، الملصقات، التكرار، البوتات، الكل)",
-        "help_admin": "🛠️ `حظر` (`ح`)، `طرد` (`ط`)، `كتم` (`ك`)، `تحذير` (`انذار`)، `تثبيت` (`ت`)، `مسح` (`م`)",
-        "help_ranks": "👑 `رفع/تنزيل` (مميز، ادمن، مدير، منشئ، مالك)",
-        "help_games": "🎮 `كت تويت`، `صراحة`، `عقاب`، `لو خيروك`، `تسريع`، `نقاطي`، `المتصدرين`، `نسبة الحب`، `زواج`، `طلاق`، `همسة`",
+        "help_locks": "🔒 `قفل/فتح` (الروابط، المعرفات، التاج، التوجيه، الصور، الفيديو، الملصقات، التكرار، البوتات، الانجليزية، العربية، الكل) + `منع` / `الغاء منع`",
+        "help_admin": "🛠️ `حظر`، `الغاء الحظر`، `طرد`، `كتم`، `الغاء الكتم`، `تحذير`، `مسح التحذيرات`، `تثبيت`، `مسح`، `كتم الكل`، `تفعيل الطوارئ`",
+        "help_ranks": "👑 `رفع/تنزيل` (مميز، ادمن، مدير، منشئ، مالك، مالك اساسي) + `الادمنية`",
+        "help_games": "🎮 `كت تويت`، `صراحة`، `عقاب`، `لو خيروك`، `حزورة`، `اعلام`، `امثال`، `نكتة`، `تسريع`، `راتب`، `تحويل`، `زواج`، `طلاق`، `همسة`",
+        "help_dev": "⚡ `الاحصائيات`، `اذاعة`، `اضف رد عام`، `حظر عام`، `الغاء حظر عام`، `حظر المجموعة`، `نسخة احتياطية`",
+        "help_aliases": "⚡ `تف`، `تع`، `ح`، `ط`، `ك`، `ق`، `ف`، `id`، `ر`، `م` (غياب) + `اضف اختصار قصير=كامل`",
     }
     if data in mapping:
         await event.edit(mapping[data], buttons=help_buttons())
