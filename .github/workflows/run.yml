@@ -1,8 +1,10 @@
 name: Run Guard Bot
+
 on:
   workflow_dispatch:
   schedule:
     - cron: '0 */6 * * *'
+
 jobs:
   run-bot:
     runs-on: ubuntu-latest
@@ -15,12 +17,18 @@ jobs:
       - name: Install deps
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg
-          pip install -r requirements.txt
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          pip install telethon flask
       - name: Run Bot
         env:
           API_ID: ${{ secrets.API_ID }}
           API_HASH: ${{ secrets.API_HASH }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           SESSION: ${{ secrets.SESSION }}
+          DEV_USERNAME: "C5_SC"
+          DEV_ID: "0"
+          PORT: "10000"
+          USE_USER_SESSION: "0"
         run: |
-          timeout 20700 python -u main.py || true
+          timeout 20700 python -u the_city_bot-v2.py
