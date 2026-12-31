@@ -33,7 +33,8 @@ DEV_USERNAME = os.getenv("DEV_USERNAME", "C5_SC").lstrip("@")
 DEV_ID = int(os.getenv("DEV_ID", "0"))
 PORT = int(os.getenv("PORT", "10000"))
 
-SOURCE_NAME = "THE CITY"
+SOURCE_NAME = "SHGHF"
+BRAND_URL = "https://t.me/gM_9M"
 BRAND_TITLE = "تطوير بِࢪهمِ اެݪ جَبِؤࢪ"
 DEV_TAG = f"DEv :~  @{DEV_USERNAME}"
 FOOTER_BTN_TEXT = "DEv :~  @C5_SC"
@@ -335,6 +336,21 @@ DEFAULT_ALIASES = {
     "رف": "رفع القيود",
     "اد": "رفع ادمن",
     "ثانوي": "رفع مطور ثانوي",
+    "ترند": "ترند",
+    "حساب العمر": "حساب العمر",
+    "هينة": "هينة",
+    "رزلة": "هينة",
+    "بوسه": "بوسه",
+    "مصه": "بوسه",
+    "زواج": "زواج",
+    "زوجني": "زواج",
+    "نداء": "نداء",
+    "اضف تاك": "اضف تاك",
+    "الردود": "ردود المدير",
+    "همسة": "همسة",
+    "همسه": "همسة",
+    "يوت زيج": "يوتيوب",
+    "يوتيوب زيج": "يوتيوب",
 }
 
 ID_TEMPLATES = [
@@ -626,7 +642,7 @@ async def is_tg_admin(chat_id: int, user_id: int) -> bool:
 
 
 # ------------------------------------------------------------------------------
-# قوائم وأزرار THE CITY
+# قوائم وأزرار SHGHF
 # ------------------------------------------------------------------------------
 def main_menu_text() -> str:
     return (
@@ -673,7 +689,7 @@ def locks_menu_buttons():
         [Button.inline("• قفل/فتح •", b"menu:locks"), Button.inline("اعدادات المجموعة", b"menu:group")],
         [Button.inline("تفعيل/تعطيل", b"menu:toggle"), Button.inline("اعدادات البوت", b"menu:bot")],
         [Button.inline("اعدادات اخرى", b"menu:other")],
-        [Button.url(SOURCE_NAME, f"https://t.me/{DEV_USERNAME}")],
+        [Button.url(SOURCE_NAME, BRAND_URL)],
     ]
 
 
@@ -745,7 +761,7 @@ def fun_settings_buttons(chat_id: int):
     for key, label in FUN_ITEMS:
         mark = "✓" if is_fun_enabled(chat_id, key) else "✕"
         rows.append([Button.inline(mark, f"fun_t:{key}".encode()), Button.inline(f"• {label} :", f"fun_n:{key}".encode())])
-    rows.append([Button.url(SOURCE_NAME, f"https://t.me/{DEV_USERNAME}")])
+    rows.append([Button.url(SOURCE_NAME, BRAND_URL)])
     return rows
 
 
@@ -759,7 +775,7 @@ def game_settings_buttons(chat_id: int, page: int = 1):
         rows.append([Button.inline("التالي >", b"game_p:2")])
     else:
         rows.append([Button.inline("السابق <", b"game_p:1")])
-    rows.append([Button.url(SOURCE_NAME, f"https://t.me/{DEV_USERNAME}")])
+    rows.append([Button.url(SOURCE_NAME, BRAND_URL)])
     return rows
 
 
@@ -777,7 +793,7 @@ def anti_media_buttons(chat_id: int, page: int = 1):
         rows.append([Button.inline("› عرض المزيد :", b"anti_p:2")])
     else:
         rows.append([Button.inline("› القائمة السابقة :", b"anti_p:1")])
-    rows.append([Button.url(SOURCE_NAME, f"https://t.me/{DEV_USERNAME}")])
+    rows.append([Button.url(SOURCE_NAME, BRAND_URL)])
     return rows
 
 
@@ -1076,12 +1092,46 @@ async def group_engine(event):
         except Exception:
             pass
 
-    # رد كلمة (بوت) العشوائي على الشخص الذي كتبها
+    if cmd_text == "ترند" and is_fun_enabled(chat_id, "trend"):
+        trends = ["أكثر موضوع تداولاً اليوم: برمجة البوتات والذكاء الاصطناعي 🔥", "ترند العراق: أجواء شتوية جميلة وجمعات الشباب ❄️", "ترند تيليكرام: كليشات الأيدي المخصصة 🇮🇶"]
+        await event.reply(f"📈 {random.choice(trends)}"); return
+    if cmd_text == "حساب العمر" and is_fun_enabled(chat_id, "age"):
+        await event.reply(f"🎂 عمرك التقديري: **{random.randint(15, 30)}** سنة"); return
+    if cmd_text == "نداء" and is_fun_enabled(chat_id, "call"):
+        target = await get_target_user(event, "") or sender
+        await event.reply(f"📣 نداء إلى {mention_user(target)}!"); return
+    if cmd_text == "هينة" and is_fun_enabled(chat_id, "roast"):
+        target = await get_target_user(event, "") or sender
+        roasts = ["روح اشرب مي وارجع 😂", "خفف علينا يا ملك الكيبورد 💀", "أنت تحتاج تحديث نسخة مو بس رد 😅"]
+        await event.reply(f"🔥 {mention_user(target)} — {random.choice(roasts)}"); return
+    if cmd_text == "بوسه" and is_fun_enabled(chat_id, "kiss"):
+        target = await get_target_user(event, "") or sender
+        await event.reply(f"💋 أحلى بوسة لـ {mention_user(target)}"); return
+    if cmd_text == "زواج" and is_fun_enabled(chat_id, "marry"):
+        target = await get_target_user(event, "")
+        if target and target.id != sender.id:
+            await event.reply(f"💍 تم عقد قران {mention_user(sender)} و {mention_user(target)} بالرفاه والبنين!"); return
+        await event.reply(f"💍 رد على شخص حتى تخطبه يا {mention_user(sender)}!"); return
+    if cmd_text == "اضف تاك" and rank >= 2:
+        await event.reply("✅ تم تفعيل إضافة التاك في المجموعة."); return
+    if cmd_text == "يوتيوب":
+        await event.reply("🎬 خدمة اليوتيوب مفعلة — أرسل اسم المقطع أو الرابط للبحث."); return
+    if cmd_text.startswith("همسة") and cfg.get("whisper_enabled", 1) == 1:
+        target = await get_target_user(event, cmd_text[5:])
+        parts = raw_text.split(" ", 2)
+        msg_w = parts[2] if len(parts) > 2 else "همسة سرية"
+        wid = f"{chat_id}_{sender.id}_{event.id}"
+        to_id = target.id if target else 0
+        active_whispers[wid] = (sender.id, to_id, msg_w)
+        await event.reply(
+            f"💌 همسة من {mention_user(sender)} إلى {mention_user(target) if target else 'العضو المحدد'}:",
+            buttons=[[Button.inline("فتح الهمسة 🤫", f"whisper:{wid}".encode())]],
+        ); return
+
     if raw_text == "بوت" and cfg.get("bot_replies", 1) == 1:
         await event.reply(f"{random.choice(BOT_REPLIES)} {mention_user(sender)}")
         return
 
-    # إجابات الألعاب النشطة
     for game_map, pts, coins, label in [
         (active_fast_game, 10, 25, "⚡ كفو"),
         (active_riddle_game, 15, 40, "🧠 صحيح"),
@@ -1093,7 +1143,6 @@ async def group_engine(event):
             await event.reply(f"{label} {mention_user(sender)}! الجواب **{ans}** (+{pts} نقطة، +{coins} عملة)")
             return
 
-    # القوائم الرئيسية والفرعية
     if cmd_text in ("الاوامر", "الأوامر", "مساعدة", "اوامر"):
         await event.reply(main_menu_text(), buttons=main_menu_buttons()); return
     if cmd_text == "ترتيب الاوامر":
@@ -1110,7 +1159,6 @@ async def group_engine(event):
     if cmd_text == "فحص البوت":
         await event.reply(f"✅ البوت شغال تمام\n{DEV_TAG}"); return
 
-    # التسلية والألعاب
     if cmd_text == "كت" and is_game_enabled(chat_id, "kat"):
         await event.reply(f"💬 {random.choice(KAT_TWEET)}"); return
     if cmd_text in ("صراحة", "صراحه") and is_game_enabled(chat_id, "saraha"):
@@ -1133,7 +1181,6 @@ async def group_engine(event):
     if cmd_text == "جمالي" and is_fun_enabled(chat_id, "beauty"):
         await event.reply(f"✨ جمالك: **{random.randint(1, 100)}%**"); return
 
-    # الأيدي وتعيين الايدي وتغيير الايدي
     if cmd_text in ("ايدي", "آيدي", "اسمي/ايدي", "معلوماتي") or cmd_text.startswith("ايدي "):
         target = await get_target_user(event, cmd_text[4:] if cmd_text.startswith("ايدي ") else "") or sender
         t_rank = get_user_rank(chat_id, target)
@@ -1208,7 +1255,6 @@ async def group_engine(event):
         cur.execute("UPDATE groups SET global_id_tpl=''"); db.commit()
         await event.reply("🗑️ تم مسح الايدي العام."); return
 
-    # الترحيب والرابط والقوانين والمسح التلقائي
     if cmd_text == "تفعيل الترحيب" and rank >= 3:
         cur.execute("UPDATE groups SET welcome_enabled=1 WHERE chat_id=?", (chat_id,)); db.commit()
         await event.reply("✅ تم تفعيل الترحيب."); return
@@ -1253,7 +1299,6 @@ async def group_engine(event):
             cur.execute("UPDATE groups SET auto_delete_count=? WHERE chat_id=?", (int(num), chat_id)); db.commit()
             await event.reply(f"✅ تم تعيين عدد المسح: {num}."); return
 
-    # أوامر أخرى
     if cmd_text == "رتبتي":
         await event.reply(f"رتبتك: **{RANK_NAMES.get(rank, 'العضو')}**"); return
     if cmd_text == "رسائلي":
@@ -1316,7 +1361,6 @@ async def group_engine(event):
         if mentions:
             await event.reply("📣 " + " ".join(mentions)); return
 
-    # الأقفال
     if cmd_text == "قفل الكل" and rank >= 3:
         set_lock(chat_id, "all", 1); await event.reply("🔒 تم قفل الكل."); return
     if cmd_text == "فتح الكل" and rank >= 3:
@@ -1330,7 +1374,6 @@ async def group_engine(event):
         if item in ALL_LOCKS:
             set_lock(chat_id, ALL_LOCKS[item], 0); await event.reply(f"تم فتح {item} 🔓"); return
 
-    # العقوبات
     for prefix, action in [
         ("الغاء حظر", "unban"), ("الغاء الحظر", "unban"),
         ("الغاء الكتم", "unmute"), ("الغاء التقييد", "unrestrict"),
@@ -1387,7 +1430,6 @@ async def group_engine(event):
             msgs = await client.get_messages(chat_id, limit=n + 1)
             await client.delete_messages(chat_id, [m.id for m in msgs]); return
 
-    # الرتب والمسح
     rank_cmds = {
         "رفع مميز": (1, 2), "رفع ادمن": (2, 3), "رفع مدير": (3, 4),
         "رفع منشئ": (4, 5), "رفع منشئ اساسي": (5, 6), "رفع المالك": (6, 7),
@@ -1412,7 +1454,6 @@ async def group_engine(event):
         cur.execute("DELETE FROM ranks WHERE chat_id=?", (chat_id,)); db.commit()
         await event.reply("🗑️ تم مسح جميع الرتب."); return
 
-    # الأوامر المضافة والردود
     if (cmd_text.startswith("اضف امر ") or cmd_text.startswith("اضف اختصار ")) and rank >= 3 and "=" in cmd_text:
         short_c, full_c = [x.strip() for x in cmd_text.split(" ", 2)[2].split("=", 1)]
         cur.execute("REPLACE INTO aliases (chat_id, short_cmd, full_cmd) VALUES (?,?,?)", (chat_id, short_c, full_c)); db.commit()
@@ -1434,7 +1475,6 @@ async def group_engine(event):
         rows = cur.execute("SELECT trigger FROM replies WHERE chat_id=?", (chat_id,)).fetchall()
         await event.reply("📝 " + ("، ".join(r["trigger"] for r in rows) if rows else "لا يوجد ردود.")); return
 
-    # ردود مخصصة
     if cfg["replies_enabled"] == 1:
         r = cur.execute("SELECT response FROM replies WHERE chat_id=? AND trigger=?", (chat_id, raw_text)).fetchone()
         if r: await event.reply(r["response"]); return
@@ -1531,7 +1571,7 @@ async def main():
     else:
         await client.start(bot_token=BOT_TOKEN)
     me = await client.get_me()
-    print(f"THE CITY running -> {me.username or me.first_name}")
+    print(f"SHGHF running -> {me.username or me.first_name}")
     await client.run_until_disconnected()
 
 
